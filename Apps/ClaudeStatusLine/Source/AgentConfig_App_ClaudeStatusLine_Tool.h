@@ -32,7 +32,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		// `--refresh` child, so the render never waits on the Keychain, the network, or codex
 		NConcurrency::TCFuture<uint32> fp_RunStatusLine(NStorage::TCSharedPointer<NConcurrency::CCommandLineControl> _pCommandLine, NStr::CStr _OverrideInput);
 
-		NConcurrency::TCFuture<uint32> fp_RunRefresh(NStr::CStr _Targets, int64 _Observed);
+		NConcurrency::TCFuture<uint32> fp_RunRefresh(NStr::CStr _Targets, int64 _Observed, NStr::CStr _ProjectDirectory);
 
 		// Points the statusLine command in the Claude Code settings at this executable
 		auto fp_RunInstall(NStorage::TCSharedPointer<NConcurrency::CCommandLineControl> _pCommandLine, NStr::CStr _SettingsPath, int64 _RefreshInterval, NStr::CStr _Shell)

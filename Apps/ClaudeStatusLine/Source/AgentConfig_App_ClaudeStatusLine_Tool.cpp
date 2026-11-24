@@ -24,7 +24,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 		// Starts `--refresh` for the stale targets as a child that outlives this process. Its stdio
 		// is pipes this process closes right away, so it never holds the stdout Claude Code reads
-		void fg_SpawnRefresh(NContainer::TCVector<CStr> const &_Targets, CStr const &_SeenWeekly, int64 _Observed)
+		void fg_SpawnRefresh(NContainer::TCVector<CStr> const &_Targets, CStr const &_SeenWeekly, int64 _Observed, CStr const &_ProjectDirectory)
 		{
 			CStr Executable = NFile::CFile::fs_GetProgramPath();
 			CStr Targets;
@@ -40,7 +40,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			NProcess::CProcessLaunchParams Params = NProcess::CProcessLaunchParams::fs_LaunchExecutable
 				(
 					Executable
-					, {"--refresh", "--targets", Targets, "--unchanged-since", "{}"_f << _Observed}
+					, {"--refresh", "--targets", Targets, "--unchanged-since", "{}"_f << _Observed, "--project-directory", _ProjectDirectory}
 					, NFile::CFile::fs_GetCurrentDirectory()
 					, nullptr
 				)
@@ -114,8 +114,15 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 						{
 							"Names"_o= _o["--targets"]
 							, "Default"_o= "claude,codex"
-							, "Description"_o= "Comma separated entries to refresh: claude (the per-model weekly limit from the usage API) "
-							"and codex (the Codex weekly limit from codex app-server, left out when codex is not set up).\n"
+							, "Description"_o= "Comma separated entries to refresh: claude (the per-model weekly limit from the usage API), "
+							"codex (the Codex weekly limit from codex app-server, left out when codex is not set up) and settings (the "
+							"autoCompactWindow of the settings files that apply in --project-directory).\n"
+						}
+						, "ProjectDirectory?"_o=
+						{
+							"Names"_o= _o["--project-directory"]
+							, "Default"_o= ""
+							, "Description"_o= "The project directory of the session, whose project settings files the settings entry reads.\n"
 						}
 						, "UnchangedSince?"_o=
 						{
@@ -129,7 +136,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				}
 				, [this](NEncoding::CEJsonSorted const &_Params, NStorage::TCSharedPointer<CCommandLineControl> &&_pCommandLine)
 				{
-					return fp_RunRefresh(_Params["Targets"].f_String(), _Params["UnchangedSince"].f_String().f_ToIntExact(int64(0)));
+					return fp_RunRefresh(_Params["Targets"].f_String(), _Params["UnchangedSince"].f_String().f_ToIntExact(int64(0)), _Params["ProjectDirectory"].f_String());
 				}
 			)
 		;
@@ -218,6 +225,12 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				, .m_MaxOutputTokens = fg_ParseClaudeCodeInteger(fg_GetSys()->f_GetEnvironmentVariable("CLAUDE_CODE_MAX_OUTPUT_TOKENS")).f_Get(int64(0))
 			}
 		;
+
+		// The variable wins over the settings, which the refresh reads into the cache so that a render reads no more files
+		if (NStorage::TCOptional<int64> Window = fg_ParseAutoCompactWindow(fg_GetSys()->f_GetEnvironmentVariable("CLAUDE_CODE_AUTO_COMPACT_WINDOW")))
+			Autocompact.m_AutoCompactWindow = *Window;
+		else if (CAutoCompactWindows const *pWindows = Cache.m_AutoCompactWindows.f_FindEqual(Input.m_ProjectDirectory))
+			Autocompact.m_AutoCompactWindow = fg_ResolveAutoCompactWindow(*pWindows, Input.m_ModelID);
 		int64 Now = fg_UnixNow();
 		CRenderResult Render = fg_RenderStatusLine(Input, Cache, Now, Autocompact);
 
@@ -229,12 +242,13 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			auto BlockingActorCheckout = fg_BlockingActor();
 
 			(
-				g_Dispatch(BlockingActorCheckout) / [Targets = Render.m_StaleTargets, SeenWeekly = Input.m_bWeeklyPresent ? Input.m_WeeklyText : CStr{}, Now]
+				g_Dispatch(BlockingActorCheckout)
+				/ [Targets = Render.m_StaleTargets, SeenWeekly = Input.m_bWeeklyPresent ? Input.m_WeeklyText : CStr{}, Now, ProjectDirectory = Input.m_ProjectDirectory]
 				{
 					// The child is handed the time this render read the cache, and claims only what
 					// nothing has touched since, so several sessions finding the same entry stale
 					// still refresh it once
-					fg_SpawnRefresh(Targets, SeenWeekly, Now);
+					fg_SpawnRefresh(Targets, SeenWeekly, Now, ProjectDirectory);
 				}
 			)
 			.f_DiscardResult();
@@ -304,7 +318,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		co_return 0;
 	}
 
-	TCFuture<uint32> CStatusLineTool::fp_RunRefresh(CStr _Targets, int64 _Observed)
+	TCFuture<uint32> CStatusLineTool::fp_RunRefresh(CStr _Targets, int64 _Observed, CStr _ProjectDirectory)
 	{
 		NContainer::TCVector<CStr> Requested;
 
@@ -312,7 +326,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		{
 			CStr Trimmed = Target.f_Trim();
 
-			if (Trimmed == "claude" || Trimmed == "codex")
+			if (Trimmed == "claude" || Trimmed == "codex" || Trimmed == "settings")
 				Requested.f_Insert(Trimmed);
 		}
 
@@ -327,9 +341,9 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			Claim = co_await
 				(
 					g_Dispatch(BlockingActorCheckout)
-					/ [Requested, _Observed, Now = ClaimedAt, ClaimID]
+					/ [Requested, _Observed, Now = ClaimedAt, ClaimID, _ProjectDirectory]
 					{
-						return fg_ClaimRefresh(Requested, _Observed, Now, ClaimID);
+						return fg_ClaimRefresh(Requested, _Observed, Now, ClaimID, _ProjectDirectory);
 					}
 					% "Claiming the usage entries to refresh"
 				)
@@ -338,6 +352,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 		bool bClaude = false;
 		bool bCodex = false;
+		bool bSettings = false;
 
 		for (CStr const &Target : Claim.m_Targets)
 		{
@@ -345,6 +360,28 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				bClaude = true;
 			else if (Target == "codex")
 				bCodex = true;
+			else if (Target == "settings")
+				bSettings = true;
+		}
+
+		// Reading a few local files is quick, so it is done and saved before the usage requests are waited for
+		if (bSettings)
+		{
+			auto BlockingActorCheckout = fg_BlockingActor();
+
+			co_await
+				(
+					g_Dispatch(BlockingActorCheckout)
+					/ [_ProjectDirectory]
+					{
+						CAutoCompactWindows Windows = fg_ReadAutoCompactWindows(_ProjectDirectory);
+
+						Windows.m_CheckedAt = fg_UnixNow();
+						fg_SaveAutoCompactWindows(_ProjectDirectory, Windows);
+					}
+					% "Reading the autoCompactWindow settings"
+				)
+			;
 		}
 
 		if (!bClaude && !bCodex)

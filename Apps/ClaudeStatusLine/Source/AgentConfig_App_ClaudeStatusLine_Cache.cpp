@@ -16,6 +16,8 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 	namespace
 	{
+		constexpr umint gc_MaxAutoCompactWindowsDirectories = 32;
+
 		bool fg_IsDigit(ch8 _Char)
 		{
 			return _Char >= '0' && _Char <= '9';
@@ -270,6 +272,34 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			Return.m_Codex = Codex;
 		}
 
+		// A window of "auto" is kept as 0
+		if (NEncoding::CJsonSorted const *pWindows = _Json.f_GetMember("autoCompactWindows", NEncoding::EJsonType_Object))
+		{
+			for (auto const &Entry : pWindows->f_Object())
+			{
+				NEncoding::CJsonSorted const *pEntry = &Entry.f_Value();
+
+				if (!pEntry->f_IsObject())
+					continue;
+
+				CAutoCompactWindows Windows;
+
+				Windows.m_CheckedAt = fg_JsonNumber(fg_JsonMember(pEntry, "checkedAt")).f_ToInt();
+				Windows.m_AttemptedAt = fg_JsonNumber(fg_JsonMember(pEntry, "attemptedAt")).f_ToInt();
+
+				if (NEncoding::CJsonSorted const *pDefault = fg_JsonMember(pEntry, "default"))
+					Windows.m_Default = fg_JsonNumber(pDefault).f_ToInt();
+
+				if (NEncoding::CJsonSorted const *pByModel = pEntry->f_GetMember("byModel", NEncoding::EJsonType_Object))
+				{
+					for (auto const &Model : pByModel->f_Object())
+						Windows.m_ByModel[Model.f_Name()] = fg_JsonNumber(&Model.f_Value()).f_ToInt();
+				}
+
+				Return.m_AutoCompactWindows[Entry.f_Name()] = fg_Move(Windows);
+			}
+		}
+
 		return Return;
 	}
 
@@ -351,6 +381,37 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				Codex["attemptedAt"] = m_Codex->m_AttemptedAt;
 		}
 
+		if (!m_AutoCompactWindows.f_IsEmpty())
+		{
+			NEncoding::CJsonSorted &AllWindows = Json["autoCompactWindows"];
+
+			AllWindows = NEncoding::EJsonType_Object;
+
+			for (CAutoCompactWindows const &Windows : m_AutoCompactWindows)
+			{
+				NEncoding::CJsonSorted &Entry = AllWindows[m_AutoCompactWindows.fs_GetKey(Windows)];
+
+				Entry = NEncoding::EJsonType_Object;
+				Entry["checkedAt"] = Windows.m_CheckedAt;
+
+				if (Windows.m_AttemptedAt)
+					Entry["attemptedAt"] = Windows.m_AttemptedAt;
+
+				if (Windows.m_Default)
+					Entry["default"] = *Windows.m_Default;
+
+				if (!Windows.m_ByModel.f_IsEmpty())
+				{
+					NEncoding::CJsonSorted &ByModel = Entry["byModel"];
+
+					ByModel = NEncoding::EJsonType_Object;
+
+					for (int64 const &Window : Windows.m_ByModel)
+						ByModel[Windows.m_ByModel.fs_GetKey(Window)] = Window;
+				}
+			}
+		}
+
 		return Json;
 	}
 
@@ -399,7 +460,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		}
 	}
 
-	CRefreshClaim fg_ClaimRefresh(NContainer::TCVector<CStr> const &_Targets, int64 _Observed, int64 _Now, CStr const &_ClaimID)
+	CRefreshClaim fg_ClaimRefresh(NContainer::TCVector<CStr> const &_Targets, int64 _Observed, int64 _Now, CStr const &_ClaimID, CStr const &_ProjectDirectory)
 	{
 		CCacheLock Lock;
 		CStatusCache Cache = fg_ReadCache();
@@ -431,6 +492,18 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 				Cache.m_Codex->m_AttemptedAt = _Now;
 			}
+			else if (Target == "settings")
+			{
+				if (!_ProjectDirectory)
+					continue;
+
+				CAutoCompactWindows *pWindows = Cache.m_AutoCompactWindows.f_FindEqual(_ProjectDirectory);
+
+				if (_Observed && pWindows && fg_Max(pWindows->m_CheckedAt, pWindows->m_AttemptedAt) >= _Observed)
+					continue;
+
+				Cache.m_AutoCompactWindows[_ProjectDirectory].m_AttemptedAt = _Now;
+			}
 			else
 				continue;
 
@@ -459,6 +532,38 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 		if (_Codex)
 			Cache.m_Codex = *_Codex;
+
+		fg_WriteCache(Cache);
+	}
+
+	void fg_SaveAutoCompactWindows(CStr const &_ProjectDirectory, CAutoCompactWindows const &_Windows)
+	{
+		CCacheLock Lock;
+		CStatusCache Cache = fg_ReadCache();
+
+		Cache.m_AutoCompactWindows[_ProjectDirectory] = _Windows;
+
+		// Every session's project directory gets an entry, so the ones not used for longest go
+		while (Cache.m_AutoCompactWindows.f_GetLen() > gc_MaxAutoCompactWindowsDirectories)
+		{
+			CStr const *pOldest = nullptr;
+			int64 OldestUse = 0;
+
+			for (CAutoCompactWindows const &Windows : Cache.m_AutoCompactWindows)
+			{
+				int64 LastUse = fg_Max(Windows.m_CheckedAt, Windows.m_AttemptedAt);
+
+				if (!pOldest || LastUse < OldestUse)
+				{
+					pOldest = &Cache.m_AutoCompactWindows.fs_GetKey(Windows);
+					OldestUse = LastUse;
+				}
+			}
+
+			CStr Oldest = *pOldest;
+
+			Cache.m_AutoCompactWindows.f_Remove(Oldest);
+		}
 
 		fg_WriteCache(Cache);
 	}

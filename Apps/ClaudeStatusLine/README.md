@@ -65,6 +65,7 @@ environment than the terminal `--install` runs in, `--shell bash` or `--shell po
 | `Source/AgentConfig_App_ClaudeStatusLine_Render.h/.cpp` | The bars and the line, from the status document and the cache. |
 | `Source/AgentConfig_App_ClaudeStatusLine_Cache.h/.cpp` | `~/.claude/statusline-cache.json`, read on every render and written by the refresh. |
 | `Source/AgentConfig_App_ClaudeStatusLine_Install.h/.cpp` | The status line command `--install` writes, for the shell Claude Code runs it with. |
+| `Source/AgentConfig_App_ClaudeStatusLine_Settings.h/.cpp` | The auto-compact window of the settings files, which `--refresh` reads into the cache. |
 | `Source/AgentConfig_App_ClaudeStatusLine_Refresh.h/.cpp` | The usage API and codex app-server lookups behind `--refresh`. |
 | `Test/` | Tests of the render, in the `Tests` workspace. |
 
@@ -129,6 +130,14 @@ The autocompact zone at the end of the context bar is what Claude Code keeps fre
 where compaction starts. `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` is the percent of the effective window at which compaction
 starts instead, so on a 200k window `80` starts it at 144k. Claude Code ignores an override that would start compaction
 later than the buffer does, and so does the line.
+
+The window is the context window, or the auto-compact window when that is smaller, as `/autocompact` sets it. That comes
+from `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, or else from the `autoCompactWindow` of the settings files, for the model or as
+the default, layered the way Claude Code layers them: the user's, the project's `.claude/settings.json` and
+`.claude/settings.local.json`, and the managed settings file. A render reads no settings files itself: the `--refresh`
+child reads them into the cache for the session's project directory, at most a minute after they change. The status
+document does not say the window Claude Code tunes for a model, so `auto` counts as the context window, and so do
+settings that only `--settings` or managed settings from other sources give.
 
 ## Performance
 
