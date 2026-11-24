@@ -7,6 +7,8 @@
 #include <Mib/Encoding/Json>
 #include <Mib/Storage/Optional>
 
+#include "AgentConfig_App_ClaudeStatusLine_Settings.h"
+
 namespace NMib::NAgentConfig::NClaudeStatusLine
 {
 	// A weekly limit from api.anthropic.com/api/oauth/usage
@@ -67,6 +69,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 		NStorage::TCOptional<CClaudeCache> m_Claude;
 		NStorage::TCOptional<CCodexCache> m_Codex;
+		NContainer::TCMap<NStr::CStr, CAutoCompactWindows> m_AutoCompactWindows; // By project directory
 	};
 
 	NStr::CStr fg_GetHomeDirectory();
@@ -80,14 +83,18 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 	// claimed, each stamped with _Now so nothing else refreshes them again for an interval. An
 	// entry that anything touched at or after _Observed belongs to whoever touched it and is left
 	// alone, which is how sessions sharing the cache end up doing the work once. An _Observed of 0
-	// claims whatever is asked for. The Claude entry also gets _ClaimID
+	// claims whatever is asked for. The Claude entry also gets _ClaimID, and "settings" claims the entry of _ProjectDirectory
 	struct CRefreshClaim
 	{
 		NContainer::TCVector<NStr::CStr> m_Targets;
 		int64 m_ClaudeFetchOrder = 0; // When the Claude usage held at the claim was fetched, in milliseconds
 	};
 
-	CRefreshClaim fg_ClaimRefresh(NContainer::TCVector<NStr::CStr> const &_Targets, int64 _Observed, int64 _Now, NStr::CStr const &_ClaimID);
+	CRefreshClaim fg_ClaimRefresh(NContainer::TCVector<NStr::CStr> const &_Targets, int64 _Observed, int64 _Now, NStr::CStr const &_ClaimID, NStr::CStr const &_ProjectDirectory);
+
+	// Writes the autoCompactWindow settings read for _ProjectDirectory into the cache under its lock, keeping the
+	// directories used most recently
+	void fg_SaveAutoCompactWindows(NStr::CStr const &_ProjectDirectory, CAutoCompactWindows const &_Windows);
 
 	// Writes the entries a refresh fetched into the cache under its lock, keeping whatever another
 	// session wrote in the meantime for the entries this one did not fetch. The Claude entry is

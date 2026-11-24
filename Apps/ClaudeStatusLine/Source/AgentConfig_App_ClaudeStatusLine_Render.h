@@ -19,6 +19,8 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		NStr::CStr m_WeeklyText;
 		// The model in use, as Claude Code displays it
 		NStr::CStr m_ModelName;
+		NStr::CStr m_ModelID;          // The model in use, as Claude Code names it in settings
+		NStr::CStr m_ProjectDirectory; // Where the session started, whose settings files apply
 		NStorage::TCOptional<int64> m_WeeklyResetsAt;
 		fp64 m_UsedPercentage = 0.0;
 		fp64 m_ContextWindowSize = 0.0;
@@ -29,14 +31,15 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 	// The variables of Claude Code's environment that move where autocompact starts
 	struct CAutocompactSettings
 	{
-		fp64 m_PctOverride = 0.0;    // CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, 0 when unset
-		int64 m_MaxOutputTokens = 0; // CLAUDE_CODE_MAX_OUTPUT_TOKENS, 0 when unset
+		fp64 m_PctOverride = 0.0;      // CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, 0 when unset
+		int64 m_MaxOutputTokens = 0;   // CLAUDE_CODE_MAX_OUTPUT_TOKENS, 0 when unset
+		int64 m_AutoCompactWindow = 0; // CLAUDE_CODE_AUTO_COMPACT_WINDOW or autoCompactWindow, 0 when unset or "auto"
 	};
 
 	struct CRenderResult
 	{
 		NStr::CStr m_Line;
-		// The cache entries the render found stale, "claude" and/or "codex"
+		// The cache entries the render found stale: "claude", "codex" and "settings"
 		NContainer::TCVector<NStr::CStr> m_StaleTargets;
 	};
 

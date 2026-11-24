@@ -47,5 +47,6 @@ Property
 		, "Source/AgentConfig_App_ClaudeStatusLine_Render.cpp"->MakeAbsolute()
 		, "Source/AgentConfig_App_ClaudeStatusLine_Cache.cpp"->MakeAbsolute()
 		, "Source/AgentConfig_App_ClaudeStatusLine_Install.cpp"->MakeAbsolute()
+		, "Source/AgentConfig_App_ClaudeStatusLine_Settings.cpp"->MakeAbsolute()
 	]
 }

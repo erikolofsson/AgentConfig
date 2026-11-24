@@ -21,6 +21,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		constexpr int64 gc_ClaudeMinRefresh = 60; // never hit the usage API more often than this
 		constexpr int64 gc_ClaudeMaxAge = 600; // ...and refresh at least this often
 		constexpr int64 gc_CodexMaxAge = 180; // spawning the codex binary costs ~0.5s
+		constexpr int64 gc_SettingsMaxAge = 60; // read the settings files again at most this long after /autocompact
 		constexpr int64 gc_CodexStaleAfter = 43200; // 12h: mark a fallback snapshot as stale
 		constexpr int64 gc_ClaudeStaleAfter = 3600; // 1h of failed refreshes: mark the Claude usage from the cache as stale
 		constexpr int64 gc_OutputReserveTokens = 20000; // What Claude Code keeps for output when the maximum output is larger
@@ -501,6 +502,8 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		NEncoding::CJsonSorted const *pModel = fg_JsonMember(&_Json, "model");
 
 		Return.m_ModelName = fg_JsonText(fg_JsonMember(pModel, "display_name"));
+		Return.m_ModelID = fg_JsonText(fg_JsonMember(pModel, "id"));
+		Return.m_ProjectDirectory = fg_JsonText(fg_JsonMember(fg_JsonMember(&_Json, "workspace"), "project_dir"));
 
 		NEncoding::CJsonSorted const *pContextWindow = fg_JsonMember(&_Json, "context_window");
 
@@ -758,12 +761,14 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 	// compaction starts the summary buffer below it. The model's own maximum output is not in the status document, so
 	// without CLAUDE_CODE_MAX_OUTPUT_TOKENS the reserve is 20k. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is the percent of the
 	// effective window at which compaction starts instead when that is earlier, and counts only above 0 and up to 100.
-	// An unknown window size counts as the default window
+	// The window is the context window, or the auto-compact window when that is smaller. An unknown context window size
+	// counts as the default window
 	int64 fg_AutocompactReserveTenths(fp64 _ContextWindowSize, CAutocompactSettings const &_Settings)
 	{
 		fp64 ContextWindowSize = _ContextWindowSize > 0.0 ? _ContextWindowSize : fp64(gc_DefaultContextWindowTokens);
+		fp64 Window = _Settings.m_AutoCompactWindow > 0 ? fg_Min(fp64(_Settings.m_AutoCompactWindow), ContextWindowSize) : ContextWindowSize;
 		int64 OutputReserve = _Settings.m_MaxOutputTokens > 0 ? fg_Min(_Settings.m_MaxOutputTokens, gc_OutputReserveTokens) : gc_OutputReserveTokens;
-		fp64 EffectiveWindow = ContextWindowSize - fp64(OutputReserve);
+		fp64 EffectiveWindow = Window - fp64(OutputReserve);
 		fp64 Threshold = EffectiveWindow - fp64(gc_SummaryBufferTokens);
 		fp64 PctOverride = _Settings.m_PctOverride;
 
@@ -951,6 +956,14 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 		if (_Now - (_Cache.m_Codex ? fg_Max(_Cache.m_Codex->m_FetchedAt, _Cache.m_Codex->m_AttemptedAt) : int64(0)) >= gc_CodexMaxAge)
 			Return.m_StaleTargets.f_Insert("codex");
+
+		if (_Input.m_ProjectDirectory)
+		{
+			CAutoCompactWindows const *pWindows = _Cache.m_AutoCompactWindows.f_FindEqual(_Input.m_ProjectDirectory);
+
+			if (_Now - (pWindows ? fg_Max(pWindows->m_CheckedAt, pWindows->m_AttemptedAt) : int64(0)) >= gc_SettingsMaxAge)
+				Return.m_StaleTargets.f_Insert("settings");
+		}
 
 		return Return;
 	}

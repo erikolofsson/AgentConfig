@@ -54,6 +54,117 @@ namespace
 			};
 		};
 
+		DMibTestSuite("AutoCompactWindow")
+		{
+			DMibTestCategory("Reserve")
+			{
+				// With a 400k window on a 1M context compaction starts at 400k - 20k - 13k = 367k, 633k from the end
+				DMibExpect(fg_AutocompactReserveTenths(1000000.0, {.m_AutoCompactWindow = 400000}), ==, 633);
+				DMibExpect(fg_AutocompactReserveTenths(200000.0, {.m_AutoCompactWindow = 400000}), ==, 165);
+				DMibExpect((fg_AutocompactReserveTenths(1000000.0, CAutocompactSettings{.m_PctOverride = 50.0, .m_AutoCompactWindow = 400000})), ==, 810);
+			};
+
+			DMibTestCategory("CanonicalModelName")
+			{
+				DMibExpect(fg_CanonicalModelName("claude-opus-5-5[1m]"), ==, "claude-opus-5-5");
+				DMibExpect(fg_CanonicalModelName("claude-opus-5-5-20261001"), ==, "claude-opus-5-5");
+				DMibExpect(fg_CanonicalModelName("us.anthropic.claude-opus-5-5-v1:0"), ==, "claude-opus-5-5");
+				DMibExpect(fg_CanonicalModelName("claude-opus-5-5@20261001"), ==, "claude-opus-5-5");
+				DMibExpect(fg_CanonicalModelName("Claude-Fable-5-2"), ==, "claude-fable-5-2");
+			};
+
+			DMibTestCategory("ParseEnvironment")
+			{
+				auto fCheck = [](NStr::CStr const &_Case, NStr::CStr const &_Value, NStorage::TCOptional<int64> const &_Expected)
+					{
+						DMibTestPath(_Case);
+						NStorage::TCOptional<int64> Parsed = fg_ParseAutoCompactWindow(_Value);
+
+						DMibExpect(bool(Parsed), ==, bool(_Expected));
+						if (Parsed && _Expected)
+							DMibExpect(*Parsed, ==, *_Expected);
+					}
+				;
+
+				fCheck("Plain", "400000", 400000);
+				fCheck("Thousands", "400k", 400000);
+				fCheck("Millions", "1.5M", 1500000);
+				fCheck("Grouped", "400,000", 400000);
+				fCheck("BelowMinimum", "50k", 100000);
+				fCheck("Zero", "0", {});
+				fCheck("NotANumber", "big", {});
+			};
+
+			DMibTestCategory("Merge")
+			{
+				auto fParse = [](NStr::CStr const &_Json)
+					{
+						return NEncoding::CJsonOrdered::fs_FromString(_Json);
+					}
+				;
+
+				// Project entries go over the user's, and a top-level window in a later file replaces every earlier entry
+				CAutoCompactWindows Layered = fg_MergeAutoCompactWindows
+					(
+						{
+							fParse(R"({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 300000}, "claude-fable-5-2": {"autoCompactWindow": 500000}}})")
+							, fParse(R"({"modelSettings": {"claude-opus-5-5[1m]": {"autoCompactWindow": 400000}}})")
+						}
+					)
+				;
+
+				DMibExpect(fg_ResolveAutoCompactWindow(Layered, "claude-opus-5-5[1m]"), ==, 400000);
+				DMibExpect(fg_ResolveAutoCompactWindow(Layered, "claude-fable-5-2"), ==, 500000);
+				DMibExpect(fg_ResolveAutoCompactWindow(Layered, "claude-haiku-5-5"), ==, 0);
+
+				CAutoCompactWindows Replaced = fg_MergeAutoCompactWindows
+					(
+						{
+							fParse(R"({"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 300000}}})")
+							, fParse(R"({"autoCompactWindow": 600000})")
+						}
+					)
+				;
+
+				DMibExpect(fg_ResolveAutoCompactWindow(Replaced, "claude-opus-5-5"), ==, 600000);
+
+				// Within a file the canonical name wins over an alias, and "auto" or a window below the minimum counts as none
+				CAutoCompactWindows Aliased = fg_MergeAutoCompactWindows
+					(
+						{
+							fParse
+							(
+								R"({"modelSettings": {"claude-opus-5-5[1m]": {"autoCompactWindow": 400000}, "claude-opus-5-5": {"autoCompactWindow": 450000}, )"
+								R"("claude-fable-5-2": {"autoCompactWindow": "auto"}, "claude-haiku-5-5": {"autoCompactWindow": 5000}}})"
+							)
+						}
+					)
+				;
+
+				DMibExpect(fg_ResolveAutoCompactWindow(Aliased, "claude-opus-5-5"), ==, 450000);
+				DMibExpect(fg_ResolveAutoCompactWindow(Aliased, "claude-fable-5-2"), ==, 0);
+				DMibExpect(Aliased.m_ByModel.f_FindEqual("claude-haiku-5-5") == nullptr, ==, true);
+			};
+
+			DMibTestCategory("CacheRoundTrip")
+			{
+				CStatusCache Cache;
+				CAutoCompactWindows &Windows = Cache.m_AutoCompactWindows["/opt/Source/AgentConfig"];
+
+				Windows.m_ByModel["claude-opus-5-5"] = 400000;
+				Windows.m_Default = 0;
+				Windows.m_CheckedAt = 1800000000;
+
+				CStatusCache Read = CStatusCache::fs_FromJson(Cache.f_ToJson());
+				CAutoCompactWindows const *pRead = Read.m_AutoCompactWindows.f_FindEqual("/opt/Source/AgentConfig");
+
+				DMibAssertTrue(pRead != nullptr);
+				DMibExpect(fg_ResolveAutoCompactWindow(*pRead, "claude-opus-5-5"), ==, 400000);
+				DMibExpect(bool(pRead->m_Default), ==, true);
+				DMibExpect(pRead->m_CheckedAt, ==, 1800000000);
+			};
+		};
+
 		DMibTestSuite("ParseClaudeCodeInteger")
 		{
 			auto fCheck = [](NStr::CStr const &_Case, NStr::CStr const &_Value, NStorage::TCOptional<int64> const &_Expected)
