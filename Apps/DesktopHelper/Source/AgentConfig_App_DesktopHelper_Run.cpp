@@ -128,6 +128,9 @@ namespace NMib::NAgentConfig::NDesktopHelper
 		// Cancelling stops the group, which includes the processes the executable started. Only cancelling does, as processes that
 		// were started to keep running must survive the executable exiting
 		Launch.m_Params.m_bCreateNewProcessGroup = true;
+		// On Windows the helper started at login has no console, so a console program would open a window of its own that takes the focus.
+		// Its output reaches the caller through pipes, and programs with a user interface still show their windows
+		Launch.m_Params.m_bConsoleWithoutWindow = true;
 		// Prompts and progress output reach the caller without waiting for a newline
 		Launch.m_bWholeLineOutput = false;
 
