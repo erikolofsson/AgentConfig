@@ -257,6 +257,13 @@ namespace
 			DMibExpectTrue(fg_ScopedLimitApplies("", Fable));
 			DMibExpectFalse(fg_ScopedLimitApplies("Opus 5.5", Fable));
 
+			DMibTestCategory("Alias")
+			{
+				DMibExpectTrue(fg_ScopedLimitApplies("Mythos 5.2", Fable));
+				DMibExpectTrue(fg_ScopedLimitApplies("mythos 5.2", Fable));
+				DMibExpectFalse(fg_ScopedLimitApplies("Mythos 5.2", CUsageLimit{.m_Name = "Opus"}));
+			};
+
 			DMibTestCategory("WithoutName")
 			{
 				CUsageLimit Unnamed;
@@ -325,6 +332,55 @@ namespace
 				DMibAssertTrue(bool(Read.m_Claude));
 				DMibExpect(Read.m_Claude->m_LastError, ==, "The usage API answered 401 Unauthorized");
 				DMibExpect(Read.m_Claude->m_ClaimID, ==, "5JtmDkjNATBMeH6bX");
+			};
+		};
+
+		DMibTestSuite("ScopedLabel")
+		{
+			int64 Now = 1800000000;
+
+			auto fRender = [&](NStr::CStr const &_ModelName)
+				{
+					CStatusLineInput Input;
+					Input.m_ModelName = _ModelName;
+
+					CClaudeCache Claude;
+					Claude.m_Scoped = CUsageLimit{.m_Name = "Fable", .m_Percent = 50.0, .m_ResetsAt = Now + 86400};
+					Claude.m_AllModels = CUsageLimit{.m_Percent = 30.0, .m_ResetsAt = Now + 86400};
+					Claude.m_FetchedAt = Now;
+
+					CStatusCache Cache;
+					Cache.m_Claude = Claude;
+
+					return fg_RenderStatusLine(Input, Cache, Now, {}).m_Line;
+				}
+			;
+
+			NStr::CStr const InUse = "\x1b[38;5;75m";
+
+			DMibTestCategory("Scoped")
+			{
+				NStr::CStr Line = fRender("Fable 5.2");
+
+				DMibExpect(Line.f_Find(InUse + "F"), >=, 0);
+				DMibExpect(Line.f_Find("O:"), >=, 0);
+			};
+
+			DMibTestCategory("Alias")
+			{
+				NStr::CStr Line = fRender("Mythos 5.2");
+
+				DMibExpect(Line.f_Find(InUse + "M"), >=, 0);
+				DMibExpect(Line.f_Find(InUse + "F"), <, 0);
+				DMibExpect(Line.f_Find("O:"), >=, 0);
+			};
+
+			DMibTestCategory("Other")
+			{
+				NStr::CStr Line = fRender("Opus 5.5");
+
+				DMibExpect(Line.f_Find("F:"), >=, 0);
+				DMibExpect(Line.f_Find(InUse + "O"), >=, 0);
 			};
 		};
 
