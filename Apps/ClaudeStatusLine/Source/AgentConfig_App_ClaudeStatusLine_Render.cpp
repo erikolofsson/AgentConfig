@@ -46,6 +46,16 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		constexpr CStr gc_DefaultModel = gc_Str<"M">;
 		// The limit covering every model, while the model in use has a scoped limit of its own: what Opus draws from
 		constexpr CStr gc_OtherModels = gc_Str<"O">;
+
+		// A model that draws from the limit the usage API scopes to another model, which the API names alone
+		struct CScopedLimitAlias
+		{
+			CStr m_LimitName;
+			CStr m_ModelName;
+		};
+
+		constexpr CScopedLimitAlias gc_ScopedLimitAliases[] = {{gc_Str<"Fable">, gc_Str<"Mythos">}};
+
 		constexpr CStr gc_Reset = gc_Str<"\x1b[0m">;
 		constexpr CStr gc_Dim = gc_Str<"\x1b[2m">;
 		// Between the dimmed labels and the undimmed context percent
@@ -778,14 +788,30 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		return fg_Floor((ContextWindowSize - Threshold) * 1000.0 / ContextWindowSize);
 	}
 
-	// Whether the model in use, as Claude Code displays it, draws from the limit scoped to a model. An unknown model is
-	// taken to be the scoped one, and a scoped limit without a model name is taken to cover none
+	// Whether the model in use, as Claude Code displays it, draws from the limit scoped to a model: the one the limit names,
+	// or one that gc_ScopedLimitAliases puts on it. An unknown model is taken to be the scoped one, and a scoped limit
+	// without a model name is taken to cover none
 	bool fg_ScopedLimitApplies(NStr::CStr const &_ModelName, CUsageLimit const &_Scoped)
 	{
 		if (_Scoped.m_Name.f_IsEmpty())
 			return false;
 
-		return _ModelName.f_IsEmpty() || _ModelName.f_CmpNoCase(_Scoped.m_Name, _Scoped.m_Name.f_GetLen()) == 0;
+		auto fStartsWith = [&](CStr const &_Prefix)
+			{
+				return _ModelName.f_CmpNoCase(_Prefix, _Prefix.f_GetLen()) == 0;
+			}
+		;
+
+		if (_ModelName.f_IsEmpty() || fStartsWith(_Scoped.m_Name))
+			return true;
+
+		for (auto const &Alias : gc_ScopedLimitAliases)
+		{
+			if (Alias.m_LimitName.f_CmpNoCase(_Scoped.m_Name) == 0 && fStartsWith(Alias.m_ModelName))
+				return true;
+		}
+
+		return false;
 	}
 
 	CRenderResult fg_RenderStatusLine(CStatusLineInput const &_Input, CStatusCache const &_Cache, int64 _Now, CAutocompactSettings const &_Autocompact)
@@ -840,9 +866,10 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 			if (pScoped)
 			{
+				// Labelled with the model in use while it draws from this limit, which may be one of gc_ScopedLimitAliases
 				Limits[nLimits++] = CShownLimit
 					{
-						.m_pLabel = pScoped->m_Name.f_IsEmpty() ? &gc_DefaultModel : &pScoped->m_Name
+						.m_pLabel = bScopedApplies && !_Input.m_ModelName.f_IsEmpty() ? &_Input.m_ModelName : &pScoped->m_Name
 						, .m_Percent = pScoped->m_Percent
 						, .m_ResetsAt = pScoped->m_ResetsAt
 						, .m_bStale = bClaudeStale

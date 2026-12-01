@@ -84,9 +84,11 @@ single process: read stdin, read cache, print. Network and process spawning happ
 `--refresh` child, never on the render path; see [Performance](#performance).
 
 Both weekly limits are shown: the one the usage API scopes to a model, such as Fable, with that
-model's initial, and the one shared by all models. The shared one is labelled `O`, what Opus draws
+model's initial, or with the initial of the model in use while it draws from that limit, and the
+one shared by all models. The shared one is labelled `O`, what Opus draws
 from, while the model in use has the scoped limit, and with the initial of the model in use
-otherwise. They share a split burn bar: the top half of each cell is the scoped limit and the bottom
+otherwise. The API names only the model a limit is scoped to, so the models that draw from it under
+another name, such as Mythos from Fable's, are listed in `gc_ScopedLimitAliases`. They share a split burn bar: the top half of each cell is the scoped limit and the bottom
 half the shared one, in steps of half a cell. The label of the limit the model in use draws from is
 blue, and the times after the bar are that limit's. The percent of the limit that runs out first at
 the pace so far is a brighter grey than the other's.
