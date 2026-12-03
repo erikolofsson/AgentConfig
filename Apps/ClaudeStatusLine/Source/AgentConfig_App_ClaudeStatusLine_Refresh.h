@@ -10,9 +10,10 @@
 
 namespace NMib::NAgentConfig::NClaudeStatusLine
 {
-	// The per-model weekly limit from api.anthropic.com/api/oauth/usage, using the OAuth token
-	// from the macOS Keychain (or ~/.claude/.credentials.json). Fails with the reason when there
-	// is no token or the request does not succeed
+	// The Claude weekly limits and spend cap, from the usage Claude Code cached in its .claude.json when
+	// that is under a minute old, and otherwise from a get_usage control request to a headless claude,
+	// which fetches it with Claude Code's own sign-in. This never reads Claude Code's credentials.
+	// Fails with the reason when claude cannot be started or does not answer with the usage
 	NConcurrency::TCFuture<CClaudeCache> fg_FetchClaudeUsage(NStr::CStr _SeenWeekly);
 
 	// The Codex weekly limit: `codex app-server` -> account/rateLimits/read, the same live call

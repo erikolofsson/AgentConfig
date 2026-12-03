@@ -61,6 +61,8 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		// Between the dimmed labels and the undimmed context percent
 		constexpr CStr gc_Highlight = gc_Str<"\x1b[38;5;246m">;
 		constexpr CStr gc_ModelInUse = gc_Str<"\x1b[38;5;75m">;
+		// After a section whose last refresh failed. The reason is the lastError of its entry in the cache file
+		constexpr CStr gc_RefreshFailed = gc_Str<"\x1b[1;31m!\x1b[0m">;
 
 		constexpr CStr gc_BackgroundGreen = gc_Str<"\x1b[42m">;
 		constexpr CStr gc_BackgroundYellow = gc_Str<"\x1b[43m">;
@@ -950,12 +952,26 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 					fg_AddBurnBar(Appender, *Burns[0]);
 			}
 
+			bool bSpend = !nLimits && _Cache.m_Claude && _Cache.m_Claude->m_Spend;
+
 			// An account billed by usage has a monthly spend cap rather than weekly limits
-			if (!nLimits && _Cache.m_Claude && _Cache.m_Claude->m_Spend)
+			if (bSpend)
 				fg_AddSpend(Appender, *_Cache.m_Claude->m_Spend, _Now, bClaudeStale);
 
+			// The usage the cache holds stays on the line, so a failed refresh would otherwise only show once it is stale
+			if (_Cache.m_Claude && !_Cache.m_Claude->m_LastError.f_IsEmpty())
+			{
+				if (!nLimits && !bSpend)
+					Appender += gc_Space;
+
+				Appender += gc_Space;
+				Appender += gc_RefreshFailed;
+			}
+
 			// A claimed refresh writes the entry before any fetch has succeeded
-			if (_Cache.m_Codex && _Cache.m_Codex->m_FetchedAt > 0)
+			bool bCodexShown = _Cache.m_Codex && _Cache.m_Codex->m_FetchedAt > 0;
+
+			if (bCodexShown)
 			{
 				CCodexCache const &Codex = *_Cache.m_Codex;
 
@@ -970,6 +986,22 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				Appender += gc_Reset;
 				if (NStorage::TCOptional<CBurn> Burn = fg_Burn(Codex.m_Percent, Codex.m_ResetsAt, Codex.m_WindowSeconds, _Now, Codex.m_Credits))
 					fg_AddBurnBar(Appender, *Burn);
+			}
+
+			if (_Cache.m_Codex && !_Cache.m_Codex->m_LastError.f_IsEmpty())
+			{
+				if (bCodexShown)
+					Appender += gc_Space;
+				else
+				{
+					Appender += gc_Space;
+					Appender += gc_Space;
+					Appender += gc_Dim;
+					Appender += gc_Str<"Cx:">;
+					Appender += gc_Reset;
+				}
+
+				Appender += gc_RefreshFailed;
 			}
 		}
 

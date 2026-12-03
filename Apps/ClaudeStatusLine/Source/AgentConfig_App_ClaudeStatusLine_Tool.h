@@ -29,7 +29,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 	private:
 		// The render: read stdin, read the cache, print. Anything stale is handed to a detached
-		// `--refresh` child, so the render never waits on the Keychain, the network, or codex
+		// `--refresh` child, so the render never waits on claude or codex
 		NConcurrency::TCFuture<uint32> fp_RunStatusLine(NStorage::TCSharedPointer<NConcurrency::CCommandLineControl> _pCommandLine, NStr::CStr _OverrideInput);
 
 		NConcurrency::TCFuture<uint32> fp_RunRefresh(NStr::CStr _Targets, int64 _Observed, NStr::CStr _ProjectDirectory);

@@ -66,7 +66,8 @@ environment than the terminal `--install` runs in, `--shell bash` or `--shell po
 | `Source/AgentConfig_App_ClaudeStatusLine_Cache.h/.cpp` | `~/.claude/statusline-cache.json`, read on every render and written by the refresh. |
 | `Source/AgentConfig_App_ClaudeStatusLine_Install.h/.cpp` | The status line command `--install` writes, for the shell Claude Code runs it with. |
 | `Source/AgentConfig_App_ClaudeStatusLine_Settings.h/.cpp` | The auto-compact window of the settings files, which `--refresh` reads into the cache. |
-| `Source/AgentConfig_App_ClaudeStatusLine_Refresh.h/.cpp` | The usage API and codex app-server lookups behind `--refresh`. |
+| `Source/AgentConfig_App_ClaudeStatusLine_Refresh.h/.cpp` | The Claude Code and codex app-server lookups behind `--refresh`. |
+| `Source/AgentConfig_App_ClaudeStatusLine_Usage.h/.cpp` | The usage Claude Code reports or caches, read into the cache entry. |
 | `Test/` | Tests of the render, in the `Tests` workspace. |
 
 `CDistributedToolAppActor` finds every `CDistributedTool` implementation through the runtime type
@@ -117,15 +118,22 @@ The Codex section is left out when codex is not set up: no `codex` executable at
 no `~/.codex/sessions`. A refresh then succeeds without it.
 
 - Context window and the all-models weekly limit: the status document on stdin.
-- Per-model weekly limit: `api.anthropic.com/api/oauth/usage`, with the OAuth token from the macOS
-  Keychain (or `~/.claude/.credentials.json`).
-- Monthly spend cap: the `spend` object of the same usage API answer.
+- Per-model weekly limit and monthly spend cap: the usage Claude Code fetches with its own sign-in. The status line never
+  reads Claude Code's credentials or calls the usage API itself. It takes the copy Claude Code keeps as
+  `cachedUsageUtilization` in `.claude.json` (in `CLAUDE_CONFIG_DIR`, or the home directory) when that copy is for the
+  account signed in and under a minute old. Otherwise it starts `claude -p` in stream-json mode, without settings, MCP
+  servers or a saved session, and sends it a `get_usage` control request without a prompt, which costs no model request
+  and refreshes Claude Code's copy too. The session's own Claude Code (`CLAUDE_CODE_EXECPATH`) is started when the
+  status line knows it, else `~/.local/bin/claude`, else `claude` on the path.
 - Codex weekly limit: `codex app-server` -> `account/rateLimits/read`, the same live call Codex's own
   `/status` makes. Falls back to the last snapshot in the newest session rollout.
 
 A `~` after a percent marks usage that may be out of date: Claude usage from the cache when no refresh has succeeded
-for an hour, and a Codex rollout snapshot older than 12 hours. A failed Claude refresh keeps the usage it had and
-records why it failed as `lastError` in the Claude entry of `~/.claude/statusline-cache.json`.
+for an hour, and a Codex rollout snapshot older than 12 hours.
+
+A red `!` after the Claude or the Codex section marks a refresh that failed, from the failure until a refresh succeeds.
+The section keeps the usage it had, and the reason is the `lastError` of its entry in `~/.claude/statusline-cache.json`.
+Codex counts as failed only when both the app-server and the session rollouts fail.
 
 The autocompact zone at the end of the context bar is what Claude Code keeps free: 20k tokens for output, or
 `CLAUDE_CODE_MAX_OUTPUT_TOKENS` when that is less, which makes its effective window, and a 13k buffer below that,
