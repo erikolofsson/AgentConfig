@@ -852,14 +852,15 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			fg_AddNumber(Appender, " {}%", UntilCompact);
 
 			// Both weekly limits: the scoped one with its model's initial, and the one covering every
-			// model, from the document when it carries one and from the cache until the session has
-			// made a request. The percent of the one that runs out first is brighter than the other's. The
-			// label of the limit the model in use draws from is coloured, and the times after the bar are its
+			// model. That one comes from the cache, from the same usage answer as the scoped one, and from
+			// the document only while the cache has none: the document carries what the rate limit headers
+			// of the session's own responses last said, which can stay behind for the whole session. The
+			// percent of the one that runs out first is brighter than the other's. The label of the limit
+			// the model in use draws from is coloured, and the times after the bar are its
 			CUsageLimit const *pScoped = _Cache.m_Claude && _Cache.m_Claude->m_Scoped ? &*_Cache.m_Claude->m_Scoped : nullptr;
 			CUsageLimit const *pAllModels = _Cache.m_Claude && _Cache.m_Claude->m_AllModels ? &*_Cache.m_Claude->m_AllModels : nullptr;
 			bool bScopedApplies = pScoped && fg_ScopedLimitApplies(_Input.m_ModelName, *pScoped);
-			// The status document's own limit is current, but what the cache holds is as old as the last refresh that
-			// succeeded
+			// What the cache holds is as old as the last refresh that succeeded
 			bool bClaudeStale = _Cache.m_Claude && _Now - _Cache.m_Claude->m_FetchedAt >= gc_ClaudeStaleAfter;
 
 			CShownLimit Limits[2];
@@ -888,16 +889,16 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 				Limit.m_pLabel = bScopedApplies ? &gc_OtherModels : _Input.m_ModelName.f_IsEmpty() ? &gc_DefaultModel : &_Input.m_ModelName;
 
-				if (_Input.m_bWeeklyPresent)
-				{
-					Limit.m_Percent = _Input.m_WeeklyPercent;
-					Limit.m_ResetsAt = _Input.m_WeeklyResetsAt ? *_Input.m_WeeklyResetsAt : pAllModels ? pAllModels->m_ResetsAt : 0;
-				}
-				else
+				if (pAllModels)
 				{
 					Limit.m_Percent = pAllModels->m_Percent;
 					Limit.m_ResetsAt = pAllModels->m_ResetsAt;
 					Limit.m_bStale = bClaudeStale;
+				}
+				else
+				{
+					Limit.m_Percent = _Input.m_WeeklyPercent;
+					Limit.m_ResetsAt = _Input.m_WeeklyResetsAt ? *_Input.m_WeeklyResetsAt : 0;
 				}
 			}
 
