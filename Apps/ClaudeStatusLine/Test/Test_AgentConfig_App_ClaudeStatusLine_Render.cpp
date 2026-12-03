@@ -312,15 +312,31 @@ namespace
 				DMibExpect(Line.f_Find("30%~"), >=, 0);
 			};
 
-			DMibTestCategory("StaleWithCurrentDocument")
+			DMibTestCategory("DocumentBehindCache")
+			{
+				// The document's limit is what the session's responses last said, which can be far behind the usage answer
+				Input.m_bWeeklyPresent = true;
+				Input.m_WeeklyPercent = 1.0;
+
+				NStr::CStr Line = fRender(Now - 600);
+
+				DMibExpect(Line.f_Find("30%"), >=, 0);
+				DMibExpect(Line.f_Find(":1%"), <, 0);
+			};
+
+			DMibTestCategory("DocumentWithoutCache")
 			{
 				Input.m_bWeeklyPresent = true;
-				Input.m_WeeklyPercent = 30.0;
+				Input.m_WeeklyPercent = 7.0;
 
-				NStr::CStr Line = fRender(Now - 7200);
+				CStatusCache Cache;
+				Cache.m_Claude = CClaudeCache{.m_Scoped = CUsageLimit{.m_Name = "Fable", .m_Percent = 50.0, .m_ResetsAt = Now + 86400}, .m_FetchedAt = Now - 7200};
+
+				NStr::CStr Line = fg_RenderStatusLine(Input, Cache, Now, {}).m_Line;
 
 				DMibExpect(Line.f_Find("50%~"), >=, 0);
-				DMibExpect(Line.f_Find("30%~"), <, 0);
+				DMibExpect(Line.f_Find("7%"), >=, 0);
+				DMibExpect(Line.f_Find("7%~"), <, 0);
 			};
 
 			DMibTestCategory("LastErrorRoundTrip")

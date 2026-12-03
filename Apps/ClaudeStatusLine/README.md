@@ -117,7 +117,10 @@ month in UTC, which is when the cap is taken to reset: the usage API does not sa
 The Codex section is left out when codex is not set up: no `codex` executable at `~/.local/bin` or on the path, and
 no `~/.codex/sessions`. A refresh then succeeds without it.
 
-- Context window and the all-models weekly limit: the status document on stdin.
+- Context window: the status document on stdin.
+- All-models weekly limit: the cache, from the same usage answer as the per-model limit. The status document's
+  `rate_limits.seven_day` is what the session's own responses last said, which can stay behind for the whole session,
+  so it is only shown until the cache has the limit, and a change in it starts a refresh.
 - Per-model weekly limit and monthly spend cap: the usage Claude Code fetches with its own sign-in. The status line never
   reads Claude Code's credentials or calls the usage API itself. It takes the copy Claude Code keeps as
   `cachedUsageUtilization` in `.claude.json` (in `CLAUDE_CONFIG_DIR`, or the home directory) when that copy is for the
