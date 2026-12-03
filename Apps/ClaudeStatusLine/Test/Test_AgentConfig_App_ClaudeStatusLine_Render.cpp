@@ -6,6 +6,7 @@
 
 #include "../Source/AgentConfig_App_ClaudeStatusLine_Render.h"
 #include "../Source/AgentConfig_App_ClaudeStatusLine_Install.h"
+#include "../Source/AgentConfig_App_ClaudeStatusLine_Usage.h"
 
 using namespace NMib;
 using namespace NMib::NAgentConfig::NClaudeStatusLine;
@@ -325,12 +326,12 @@ namespace
 			DMibTestCategory("LastErrorRoundTrip")
 			{
 				CStatusCache Cache;
-				Cache.m_Claude = CClaudeCache{.m_LastError = "The usage API answered 401 Unauthorized", .m_ClaimID = "5JtmDkjNATBMeH6bX"};
+				Cache.m_Claude = CClaudeCache{.m_LastError = "claude exited with 1 before answering", .m_ClaimID = "5JtmDkjNATBMeH6bX"};
 
 				CStatusCache Read = CStatusCache::fs_FromJson(Cache.f_ToJson());
 
 				DMibAssertTrue(bool(Read.m_Claude));
-				DMibExpect(Read.m_Claude->m_LastError, ==, "The usage API answered 401 Unauthorized");
+				DMibExpect(Read.m_Claude->m_LastError, ==, "claude exited with 1 before answering");
 				DMibExpect(Read.m_Claude->m_ClaimID, ==, "5JtmDkjNATBMeH6bX");
 			};
 		};
@@ -393,6 +394,214 @@ namespace
 			DMibExpect(fg_CacheErrorText(Text, 5), ==, "abc\xC3\xA5...");
 			DMibExpect(fg_CacheErrorText(Text, 100), ==, Text);
 			DMibExpect(fg_CacheErrorText("ab\xFF" "c", 100), ==, "ab\xEF\xBF\xBD" "c");
+		};
+
+		DMibTestSuite("ClaudeUsage")
+		{
+			DMibTestCategory("Limits")
+			{
+				CClaudeCache Claude = fg_ClaudeFromUsage
+					(
+						NEncoding::CJsonSorted::fs_FromString
+						(
+							R"({
+								"seven_day": {"utilization": 99, "resets_at": "2026-12-10T01:00:00+00:00"}
+								, "limits":
+								[
+									{"kind": "session", "percent": 80, "resets_at": "2026-12-03T15:00:00+00:00"}
+									, {"kind": "weekly_all", "percent": 12, "resets_at": "2026-12-10T01:00:00.277316+00:00", "scope": null}
+									, {"kind": "weekly_scoped", "percent": 34, "resets_at": "2026-12-10T01:00:00+00:00", "scope": {"model": {"display_name": "Fable"}}}
+								]
+							})"
+						)
+					)
+				;
+
+				DMibAssertTrue(bool(Claude.m_AllModels));
+				DMibAssertTrue(bool(Claude.m_Scoped));
+				DMibExpect(Claude.m_AllModels->m_Percent, ==, 12.0);
+				DMibExpect(Claude.m_AllModels->m_ResetsAt, ==, 1796864400);
+				DMibExpect(Claude.m_Scoped->m_Name, ==, "Fable");
+				DMibExpect(Claude.m_Scoped->m_Percent, ==, 34.0);
+				DMibExpectFalse(bool(Claude.m_Spend));
+			};
+
+			DMibTestCategory("WithoutLimitRows")
+			{
+				// get_usage leaves the rows out when it answers from what it had cached
+				CClaudeCache Claude = fg_ClaudeFromUsage
+					(
+						NEncoding::CJsonSorted::fs_FromString
+						(
+							R"({
+								"seven_day": {"utilization": 12, "resets_at": "2026-12-10T01:00:00+00:00"}
+								, "model_scoped": [{"display_name": "Fable", "utilization": 34, "resets_at": "2026-12-10T01:00:00+00:00"}]
+							})"
+						)
+					)
+				;
+
+				DMibAssertTrue(bool(Claude.m_AllModels));
+				DMibAssertTrue(bool(Claude.m_Scoped));
+				DMibExpect(Claude.m_AllModels->m_Percent, ==, 12.0);
+				DMibExpect(Claude.m_Scoped->m_Name, ==, "Fable");
+				DMibExpect(Claude.m_Scoped->m_Percent, ==, 34.0);
+				DMibExpect(Claude.m_Scoped->m_ResetsAt, ==, 1796864400);
+			};
+
+			DMibTestCategory("Spend")
+			{
+				CClaudeCache Claude = fg_ClaudeFromUsage
+					(
+						NEncoding::CJsonSorted::fs_FromString
+						(
+							R"({
+								"spend": {"enabled": true, "used": {"amount_minor": 1234, "currency": "EUR", "exponent": 2}, "limit": {"amount_minor": 5000}}
+								, "extra_usage": {"is_enabled": true, "used_credits": 1, "monthly_limit": 2}
+							})"
+						)
+					)
+				;
+
+				DMibAssertTrue(bool(Claude.m_Spend));
+				DMibExpect(Claude.m_Spend->m_Currency, ==, "EUR");
+				DMibExpect(Claude.m_Spend->m_UsedMinor, ==, 1234);
+				DMibAssertTrue(bool(Claude.m_Spend->m_LimitMinor));
+				DMibExpect(*Claude.m_Spend->m_LimitMinor, ==, 5000);
+			};
+
+			DMibTestCategory("ExtraUsage")
+			{
+				CClaudeCache Claude = fg_ClaudeFromUsage
+					(
+						NEncoding::CJsonSorted::fs_FromString
+						(
+							R"({"extra_usage": {"is_enabled": true, "used_credits": 250.5, "monthly_limit": 1000, "currency": "USD", "decimal_places": 2}})"
+						)
+					)
+				;
+
+				DMibAssertTrue(bool(Claude.m_Spend));
+				DMibExpect(Claude.m_Spend->m_UsedMinor, ==, 250);
+				DMibAssertTrue(bool(Claude.m_Spend->m_LimitMinor));
+				DMibExpect(*Claude.m_Spend->m_LimitMinor, ==, 1000);
+			};
+		};
+
+		DMibTestSuite("CachedClaudeUsage")
+		{
+			int64 NowMs = 1800000000000;
+
+			auto fConfig = [&](NStr::CStr const &_Account, NStr::CStr const &_CachedAccount, int64 _FetchedAtMs)
+				{
+					NEncoding::CJsonSorted Config = NEncoding::CJsonSorted::fs_FromString(R"({"cachedUsageUtilization": {"utilization": {"limits": []}}})");
+
+					Config["oauthAccount"]["accountUuid"] = _Account;
+					Config["cachedUsageUtilization"]["accountUuid"] = _CachedAccount;
+					Config["cachedUsageUtilization"]["fetchedAtMs"] = _FetchedAtMs;
+
+					return Config;
+				}
+			;
+
+			DMibTestCategory("Fresh")
+			{
+				auto Cached = fg_CachedClaudeUsage(fConfig("A", "A", NowMs - 59999), NowMs, 60000);
+
+				DMibAssertTrue(bool(Cached));
+				DMibExpect(Cached->m_FetchedAtMs, ==, NowMs - 59999);
+				DMibExpectTrue(bool(Cached->m_Usage.f_GetMember("limits")));
+			};
+
+			DMibTestCategory("Old")
+			{
+				DMibExpectFalse(bool(fg_CachedClaudeUsage(fConfig("A", "A", NowMs - 60000), NowMs, 60000)));
+			};
+
+			DMibTestCategory("FromTheFuture")
+			{
+				DMibExpectFalse(bool(fg_CachedClaudeUsage(fConfig("A", "A", NowMs + 1000), NowMs, 60000)));
+			};
+
+			DMibTestCategory("OtherAccount")
+			{
+				DMibExpectFalse(bool(fg_CachedClaudeUsage(fConfig("A", "B", NowMs - 1000), NowMs, 60000)));
+				DMibExpectFalse(bool(fg_CachedClaudeUsage(fConfig("", "", NowMs - 1000), NowMs, 60000)));
+			};
+
+			DMibTestCategory("Missing")
+			{
+				DMibExpectFalse(bool(fg_CachedClaudeUsage(NEncoding::CJsonSorted::fs_FromString(R"({"oauthAccount": {"accountUuid": "A"}})"), NowMs, 60000)));
+			};
+		};
+
+		DMibTestSuite("RefreshFailed")
+		{
+			int64 Now = 1800000000;
+			NStr::CStr const Marker = "\x1b[1;31m!\x1b[0m";
+
+			auto fRender = [&](CStatusCache const &_Cache)
+				{
+					CStatusLineInput Input;
+					Input.m_ModelName = "Opus 5.5";
+
+					return fg_RenderStatusLine(Input, _Cache, Now, {}).m_Line;
+				}
+			;
+
+			DMibTestCategory("ClaudeWithUsage")
+			{
+				CStatusCache Cache;
+				Cache.m_Claude = CClaudeCache{.m_AllModels = CUsageLimit{.m_Percent = 30.0, .m_ResetsAt = Now + 86400}, .m_FetchedAt = Now - 120};
+
+				DMibExpect(fRender(Cache).f_Find(Marker), <, 0);
+
+				Cache.m_Claude->m_LastError = "claude exited with 1 before answering";
+				NStr::CStr Line = fRender(Cache);
+
+				DMibExpect(Line.f_Find("30%"), >=, 0);
+				DMibExpect(Line.f_Find(Marker), >, Line.f_Find("30%"));
+			};
+
+			DMibTestCategory("ClaudeWithoutUsage")
+			{
+				CStatusCache Cache;
+				Cache.m_Claude = CClaudeCache{.m_LastError = "Launching claude failed"};
+
+				DMibExpect(fRender(Cache).f_Find("  " + Marker), >=, 0);
+			};
+
+			DMibTestCategory("CodexWithUsage")
+			{
+				CStatusCache Cache;
+				Cache.m_Codex = CCodexCache{.m_Percent = 20.0, .m_ResetsAt = Now + 86400, .m_WindowSeconds = 604800, .m_FetchedAt = Now, .m_SnapshotAt = Now};
+
+				DMibExpect(fRender(Cache).f_Find(Marker), <, 0);
+
+				Cache.m_Codex->m_LastError = "Codex usage unavailable";
+				NStr::CStr Line = fRender(Cache);
+
+				DMibExpect(Line.f_Find(Marker), >, Line.f_Find("Cx:20%"));
+			};
+
+			DMibTestCategory("CodexWithoutUsage")
+			{
+				CStatusCache Cache;
+				Cache.m_Codex = CCodexCache{.m_LastError = "Codex usage unavailable", .m_AttemptedAt = Now};
+
+				DMibExpect(fRender(Cache).f_Find("Cx:\x1b[0m" + Marker), >=, 0);
+			};
+
+			DMibTestCategory("CodexLastErrorRoundTrip")
+			{
+				CStatusCache Cache;
+				Cache.m_Codex = CCodexCache{.m_LastError = "Codex usage unavailable"};
+
+				CStatusCache Read = CStatusCache::fs_FromJson(Cache.f_ToJson());
+
+				DMibAssertTrue(bool(Read.m_Codex));
+				DMibExpect(Read.m_Codex->m_LastError, ==, "Codex usage unavailable");
+			};
 		};
 
 		DMibTestSuite("ApplyClaudeRefresh")

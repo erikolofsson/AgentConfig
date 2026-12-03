@@ -114,7 +114,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 						{
 							"Names"_o= _o["--targets"]
 							, "Default"_o= "claude,codex"
-							, "Description"_o= "Comma separated entries to refresh: claude (the per-model weekly limit from the usage API), "
+							, "Description"_o= "Comma separated entries to refresh: claude (the weekly limits and spend cap that Claude Code reports), "
 							"codex (the Codex weekly limit from codex app-server, left out when codex is not set up) and settings (the "
 							"autoCompactWindow of the settings files that apply in --project-directory).\n"
 						}
@@ -402,6 +402,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		NStorage::TCOptional<CClaudeCache> ClaudeRefreshed;
 		NStorage::TCOptional<CCodexCache> CodexRefreshed;
 		CStr ClaudeError;
+		CStr CodexError;
 
 		if (bClaude)
 		{
@@ -411,11 +412,8 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				ClaudeRefreshed = *Claude;
 			else
 			{
-				// Every render reads the cache, and the error can carry a whole error page from the usage API. The
-				// refresh's own output keeps all of it
-				ClaudeError = Claude.f_GetExceptionStr();
-
-				ClaudeError = fg_CacheErrorText(ClaudeError, gc_MaxStoredErrorLength);
+				// Every render reads the cache, and the error can carry a whole answer. The refresh's own output keeps all of it
+				ClaudeError = fg_CacheErrorText(Claude.f_GetExceptionStr(), gc_MaxStoredErrorLength);
 			}
 
 			Outcomes.f_Insert(fg_Outcome(Claude));
@@ -431,20 +429,22 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				CodexRefreshed = **Codex;
 			else if (Codex)
 				CodexRefreshed = CCodexCache{.m_AttemptedAt = ClaimedAt};
+			else
+				CodexError = fg_CacheErrorText(Codex.f_GetExceptionStr(), gc_MaxStoredErrorLength);
 
 			Outcomes.f_Insert(fg_Outcome(Codex));
 		}
 
-		if (ClaudeRefreshed || CodexRefreshed || !ClaudeError.f_IsEmpty())
+		if (ClaudeRefreshed || CodexRefreshed || !ClaudeError.f_IsEmpty() || !CodexError.f_IsEmpty())
 		{
 			auto BlockingActorCheckout = fg_BlockingActor();
 
 			co_await
 				(
 					g_Dispatch(BlockingActorCheckout)
-					/ [ClaudeRefreshed, ClaudeError, CodexRefreshed, ClaimID, ClaudeFetchOrder = Claim.m_ClaudeFetchOrder]
+					/ [ClaudeRefreshed, ClaudeError, CodexRefreshed, CodexError, ClaimID, ClaudeFetchOrder = Claim.m_ClaudeFetchOrder]
 					{
-						fg_SaveRefreshed(ClaudeRefreshed, ClaudeError, CodexRefreshed, ClaimID, ClaudeFetchOrder);
+						fg_SaveRefreshed(ClaudeRefreshed, ClaudeError, CodexRefreshed, CodexError, ClaimID, ClaudeFetchOrder);
 					}
 					% "Writing the usage cache"
 				)

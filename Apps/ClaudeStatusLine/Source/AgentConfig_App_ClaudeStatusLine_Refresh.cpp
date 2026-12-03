@@ -6,9 +6,9 @@
 #include <Mib/Concurrency/ConcurrencyManager>
 #include <Mib/File/File>
 #include <Mib/Process/ProcessLaunchActor>
-#include <Mib/Web/HttpClient>
 
 #include "AgentConfig_App_ClaudeStatusLine_Refresh.h"
+#include "AgentConfig_App_ClaudeStatusLine_Usage.h"
 
 namespace NMib::NAgentConfig::NClaudeStatusLine
 {
@@ -17,6 +17,8 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 	namespace
 	{
+		constexpr int64 gc_ClaudeCachedUsageMaxAgeMs = 60000; // The age of usage Claude Code cached that is used instead of asking it
+
 		// A >= 7 day window from a codex rate limit snapshot, tolerating both key styles
 		struct CWeeklyWindow
 		{
@@ -76,51 +78,6 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			return {};
 		}
 
-		// The monthly spend cap from the usage API answer: "spend", or the older "extra_usage" without it. None when spending is off
-		NStorage::TCOptional<CSpendLimit> fg_SpendLimit(NEncoding::CJsonSorted const &_Data)
-		{
-			if (NEncoding::CJsonSorted const *pSpend = fg_JsonMember(&_Data, "spend"))
-			{
-				NEncoding::CJsonSorted const *pEnabled = fg_JsonMember(pSpend, "enabled");
-				NEncoding::CJsonSorted const *pUsed = fg_JsonMember(pSpend, "used");
-
-				if (!pUsed || !pEnabled || !pEnabled->f_AsBoolean(false))
-					return {};
-
-				CSpendLimit Spend;
-
-				Spend.m_Currency = fg_JsonText(fg_JsonMember(pUsed, "currency"));
-				Spend.m_UsedMinor = fg_JsonNumber(fg_JsonMember(pUsed, "amount_minor")).f_ToInt();
-
-				if (NEncoding::CJsonSorted const *pExponent = fg_JsonMember(pUsed, "exponent"))
-					Spend.m_Exponent = fg_JsonNumber(pExponent).f_ToInt();
-
-				if (NEncoding::CJsonSorted const *pLimitAmount = fg_JsonMember(fg_JsonMember(pSpend, "limit"), "amount_minor"))
-					Spend.m_LimitMinor = fg_JsonNumber(pLimitAmount).f_ToInt();
-
-				return Spend;
-			}
-
-			NEncoding::CJsonSorted const *pExtraUsage = fg_JsonMember(&_Data, "extra_usage");
-			NEncoding::CJsonSorted const *pEnabled = fg_JsonMember(pExtraUsage, "is_enabled");
-
-			if (!pEnabled || !pEnabled->f_AsBoolean(false))
-				return {};
-
-			CSpendLimit Spend;
-
-			Spend.m_Currency = fg_JsonText(fg_JsonMember(pExtraUsage, "currency"));
-			Spend.m_UsedMinor = fg_JsonNumber(fg_JsonMember(pExtraUsage, "used_credits")).f_Floor().f_ToInt();
-
-			if (NEncoding::CJsonSorted const *pDecimals = fg_JsonMember(pExtraUsage, "decimal_places"))
-				Spend.m_Exponent = fg_JsonNumber(pDecimals).f_ToInt();
-
-			if (NEncoding::CJsonSorted const *pLimit = fg_JsonMember(pExtraUsage, "monthly_limit"))
-				Spend.m_LimitMinor = fg_JsonNumber(pLimit).f_ToInt();
-
-			return Spend;
-		}
-
 		// Whether codex is set up here: an executable at the installed path or on the path, or session rollouts.
 		// Blocking file work
 		bool fg_CodexInstalledBlocking()
@@ -142,68 +99,117 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			return false;
 		}
 
-		// The OAuth token, from the Keychain on macOS and otherwise from the credentials file
-		TCFuture<CStr> fg_ReadToken()
+		// Variables Claude Code sets for the processes of a session, which the claude started for the usage is not part of
+		constexpr CStr gc_ClaudeSessionVariables[] =
+			{
+				gc_Str<"CLAUDECODE">
+				, gc_Str<"CLAUDE_PID">
+				, gc_Str<"CLAUDE_CODE_ENTRYPOINT">
+				, gc_Str<"CLAUDE_CODE_SESSION_ID">
+				, gc_Str<"CLAUDE_CODE_CHILD_SESSION">
+				, gc_Str<"CLAUDE_CODE_CHILD_NOTES_DIR">
+				, gc_Str<"CLAUDE_CODE_BRIDGE_SESSION_ID">
+				, gc_Str<"CLAUDE_CODE_MESSAGING_SOCKET">
+				, gc_Str<"CLAUDE_CODE_MESSAGING_TOKEN">
+				, gc_Str<"CLAUDE_CODE_SESSION_ATTENDED">
+				, gc_Str<"CLAUDE_CODE_SSE_PORT">
+			}
+		;
+
+		// Starts the process of _Params, writes _Requests to its standard input, and resolves with the first line it writes to
+		// standard output that is a JSON message _fMatch accepts. Fails when the launch fails, when the process exits first, or
+		// when no such message comes in time. The process is stopped when the coroutine returns
+		auto fg_ExchangeJsonLines(NProcess::CProcessLaunchParams _Params, CStr _Description, CStr _Requests, NFunction::TCFunction<bool (NEncoding::CJsonSorted const &_Message)> _fMatch)
+			-> TCFuture<NEncoding::CJsonSorted>
 		{
-			CStr Raw;
-			CStr KeychainFailure;
+			// Started resolves when the process is running, Answer when the message is in.
+			// Both carry the failure when the launch fails or the process exits early
+			TCPromise<void> Started;
+			TCPromise<NEncoding::CJsonSorted> Answer;
+			auto fFail = [Started, Answer](NException::CExceptionPointer const &_pException)
+				{
+					if (!Started.f_IsSet())
+						Started.f_SetException(_pException);
 
-#ifdef DPlatformFamily_macOS
-			{
-				NProcess::CProcessLaunchActor::CSimpleLaunch Launch
-					(
-						"/usr/bin/security"
-						, {"find-generic-password", "-s", "Claude Code-credentials", "-w"}
-						, NFile::CFile::fs_GetCurrentDirectory()
-						, NProcess::CProcessLaunchActor::ESimpleLaunchFlag_None
-					)
-				;
+					if (!Answer.f_IsSet())
+						Answer.f_SetException(_pException);
+				}
+			;
 
-				auto Result = co_await NProcess::CProcessLaunchActor::fs_LaunchSimple(Launch).f_Wrap();
+			NProcess::CProcessLaunchActor::CLaunch Launch{fg_Move(_Params)};
 
-				if (Result && Result->m_ExitCode == 0)
-					Raw = Result->f_GetStdOut();
-				else if (Result)
-					KeychainFailure = "Keychain: security exited with {}: {}. "_f << Result->m_ExitCode << Result->f_GetStdErr().f_Trim();
-				else
-					KeychainFailure = "Keychain: {}. "_f << Result.f_GetExceptionStr();
-			}
-#endif
+			// A stop is enough, the process exits on it; nothing waits for that exit
+			Launch.m_DestructFlags = NProcess::EProcessLaunchCloseFlag_StopProcess;
+			Launch.m_Params.m_fOnStateChange = [Started, fFail, _Description](NProcess::CProcessLaunchStateChangeVariant const &_State, fp64 _TimeSinceStart)
+				{
+					switch (_State.f_GetTypeID())
+					{
+					case NProcess::EProcessLaunchState_Launched:
+						if (!Started.f_IsSet())
+							Started.f_SetResult();
+						break;
+					case NProcess::EProcessLaunchState_LaunchFailed:
+						fFail(DMibErrorInstance(fg_Format("Launching {} failed: {}", _Description, _State.f_Get<NProcess::EProcessLaunchState_LaunchFailed>())));
+						break;
+					case NProcess::EProcessLaunchState_Exited:
+						fFail(DMibErrorInstance(fg_Format("{} exited with {} before answering", _Description, _State.f_Get<NProcess::EProcessLaunchState_Exited>())));
+						break;
+					}
+				}
+			;
 
-			if (Raw.f_IsEmpty())
-			{
-				auto BlockingActorCheckout = fg_BlockingActor();
-				CStr Path = fg_GetHomeDirectory() / ".claude/.credentials.json";
+			// The output comes in pieces that need not end where a line does
+			TCSharedPointer<CStr> pPending = fg_Construct();
 
-				auto FileResult = co_await
-					(
-						g_Dispatch(BlockingActorCheckout) / [Path]
+			Launch.m_Params.m_fOnOutput = [Answer, pPending, fMatch = fg_Move(_fMatch)](NProcess::EProcessLaunchOutputType _OutputType, CStr const &_Output)
+				{
+					if (_OutputType != NProcess::EProcessLaunchOutputType_StdOut || Answer.f_IsSet())
+						return;
+
+					CStr &Pending = *pPending;
+
+					Pending += _Output;
+
+					for (aint iEnd = Pending.f_FindChar('\n'); iEnd >= 0; iEnd = Pending.f_FindChar('\n'))
+					{
+						CStr Line = Pending.f_Left(umint(iEnd));
+
+						Pending = Pending.f_Extract(iEnd + 1);
+
+						NEncoding::CJsonSorted Message;
+
+						try
 						{
-							return NFile::CFile::fs_ReadStringFromFile(Path, true);
+							Message = NEncoding::CJsonSorted::fs_FromString(Line);
 						}
-					)
-					.f_Wrap()
-				;
+						catch (NException::CException const &)
+						{
+							// Not one of the protocol's JSON lines
+							continue;
+						}
 
-				if (!FileResult)
-					co_return DMibErrorInstance(fg_Format("No OAuth token. {}Credentials file: {}", KeychainFailure, FileResult.f_GetExceptionStr()));
+						if (fMatch(Message))
+						{
+							Answer.f_SetResult(fg_Move(Message));
+							return;
+						}
+					}
+				}
+			;
 
-				Raw = *FileResult;
-			}
+			TCActor<NProcess::CProcessLaunchActor> LaunchActor = fg_ConstructActor<NProcess::CProcessLaunchActor>();
 
-			NEncoding::CJsonSorted Json;
-			{
-				auto CaptureScope = co_await (g_CaptureExceptions % "Could not parse the credentials");
+			auto AsyncDestroy = co_await fg_AsyncDestroy(LaunchActor);
 
-				Json = NEncoding::CJsonSorted::fs_FromString(Raw, "credentials");
-			}
+			auto Subscription = co_await (LaunchActor(&NProcess::CProcessLaunchActor::f_Launch, Launch, fg_CurrentActor()) % fg_Format("Launching {}", _Description));
 
-			NEncoding::CJsonSorted const *pToken = fg_JsonMember(fg_JsonMember(&Json, "claudeAiOauth"), "accessToken");
+			// The requests go through the launch's stdin pipe, which exists once the launch has
+			// reported the process as running; written earlier they are dropped
+			co_await (Started.f_Future().f_Timeout(10.0, "Not running after 10 seconds") % fg_Format("Starting {}", _Description));
 
-			if (!pToken || !pToken->f_IsString() || pToken->f_String().f_IsEmpty())
-				co_return DMibErrorInstance("The credentials carry no claudeAiOauth.accessToken");
+			LaunchActor(&NProcess::CProcessLaunchActor::f_SendStdIn, CStrIO(_Requests)).f_DiscardResult();
 
-			co_return pToken->f_String();
+			co_return co_await (Answer.f_Future().f_Timeout(15.0, "No answer within 15 seconds") % fg_Format("Waiting for the answer of {}", _Description));
 		}
 
 		// Live read over the app-server's JSON-RPC stdio protocol
@@ -229,117 +235,129 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			if (bLocate)
 				Executable = "codex";
 
-			// Started resolves when the process is running, Answer when the rate limits are in.
-			// Both carry the failure when the launch fails or the server exits early
-			TCPromise<void> Started;
-			TCPromise<CCodexCache> Answer;
-			auto fFail = [Started, Answer](NException::CExceptionPointer const &_pException)
-				{
-					if (!Started.f_IsSet())
-						Started.f_SetException(_pException);
+			NProcess::CProcessLaunchParams Params = NProcess::CProcessLaunchParams::fs_LaunchExecutable(Executable, {"app-server"}, NFile::CFile::fs_GetCurrentDirectory(), nullptr);
 
-					if (!Answer.f_IsSet())
-						Answer.f_SetException(_pException);
+			Params.m_bAllowExecutableLocate = bLocate;
+
+			NEncoding::CJsonSorted Message = co_await fg_ExchangeJsonLines
+				(
+					fg_Move(Params)
+					, "codex app-server"
+					, "{\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":"
+					"{\"name\":\"statusline\",\"title\":\"statusline\",\"version\":\"0.1.0\"}}}\n"
+					"{\"method\":\"initialized\",\"params\":null}\n"
+					"{\"id\":1,\"method\":\"account/rateLimits/read\",\"params\":null}\n"
+					, [](NEncoding::CJsonSorted const &_Message)
+					{
+						NEncoding::CJsonSorted const *pID = fg_JsonMember(&_Message, "id");
+
+						return pID && pID->f_IsInteger() && pID->f_Integer() == 1;
+					}
+				)
+			;
+
+			NEncoding::CJsonSorted const *pRateLimits = fg_JsonMember(fg_JsonMember(&Message, "result"), "rateLimits");
+			NStorage::TCOptional<CWeeklyWindow> Window = fg_WeeklyWindow(pRateLimits);
+
+			if (!Window)
+				co_return DMibErrorInstance(fg_Format("codex app-server answered account/rateLimits/read without a weekly window: {}", Message.f_ToString()));
+
+			int64 Now = fg_UnixNow();
+
+			co_return CCodexCache
+				{
+					.m_Percent = Window->m_Percent
+					, .m_ResetsAt = Window->m_ResetsAt
+					, .m_WindowSeconds = Window->m_WindowSeconds
+					, .m_Credits = fg_Credits(pRateLimits)
+					, .m_FetchedAt = Now
+					, .m_SnapshotAt = Now
 				}
 			;
+		}
 
-			NProcess::CProcessLaunchActor::CLaunch Launch
-				{
-					NProcess::CProcessLaunchParams::fs_LaunchExecutable(Executable, {"app-server"}, NFile::CFile::fs_GetCurrentDirectory(), nullptr)
-				}
+		// The usage from a get_usage control request to a headless Claude Code, the request behind the usage call of its SDK. Claude
+		// Code answers with its own sign-in, from the copy it cached when that is fresh and otherwise from a fetch, which it caches.
+		// No prompt is sent, so no model is asked, and it starts without settings, MCP servers or a saved session
+		TCFuture<NEncoding::CJsonSorted> fg_ClaudeUsageFromCli()
+		{
+			// The Claude Code running the session, else the installed one, else claude looked up on the path
+			CStr Executable;
+			{
+				auto BlockingActorCheckout = fg_BlockingActor();
+
+				Executable = co_await
+					(
+						g_Dispatch(BlockingActorCheckout) / [Running = fg_GetSys()->f_GetEnvironmentVariable("CLAUDE_CODE_EXECPATH"), Installed = fg_GetHomeDirectory() / ".local/bin/claude"]
+						{
+							if (Running && NFile::CFile::fs_FileExists(Running, NFile::EFileAttrib_File))
+								return Running;
+
+							return NFile::CFile::fs_FileExists(Installed, NFile::EFileAttrib_File) ? Installed : CStr{};
+						}
+					)
+				;
+			}
+
+			bool bLocate = Executable.f_IsEmpty();
+
+			if (bLocate)
+				Executable = "claude";
+
+			NProcess::CProcessLaunchParams Params = NProcess::CProcessLaunchParams::fs_LaunchExecutable
+				(
+					Executable
+					,
+					{
+						"-p"
+						, "--input-format"
+						, "stream-json"
+						, "--output-format"
+						, "stream-json"
+						, "--verbose"
+						, "--strict-mcp-config"
+						, "--setting-sources="
+						, "--no-session-persistence"
+					}
+					, fg_GetHomeDirectory()
+					, nullptr
+				)
 			;
 
-			Launch.m_Params.m_bAllowExecutableLocate = bLocate;
-			// A stop is enough, the server exits on it; nothing waits for that exit
-			Launch.m_DestructFlags = NProcess::EProcessLaunchCloseFlag_StopProcess;
-			Launch.m_Params.m_fOnStateChange = [Started, fFail](NProcess::CProcessLaunchStateChangeVariant const &_State, fp64 _TimeSinceStart)
-				{
-					switch (_State.f_GetTypeID())
+			Params.m_bAllowExecutableLocate = bLocate;
+			Params.m_bMergeEnvironment = false;
+			Params.m_Environment = fg_GetSys()->f_Environment();
+
+			for (CStr const &Variable : gc_ClaudeSessionVariables)
+				Params.m_Environment.f_Remove(Variable);
+
+			NEncoding::CJsonSorted Message = co_await fg_ExchangeJsonLines
+				(
+					fg_Move(Params)
+					, "claude"
+					, "{\"type\":\"control_request\",\"request_id\":\"initialize\",\"request\":{\"subtype\":\"initialize\"}}\n"
+					"{\"type\":\"control_request\",\"request_id\":\"usage\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n"
+					, [](NEncoding::CJsonSorted const &_Message)
 					{
-					case NProcess::EProcessLaunchState_Launched:
-						if (!Started.f_IsSet())
-							Started.f_SetResult();
-						break;
-					case NProcess::EProcessLaunchState_LaunchFailed:
-						fFail(DMibErrorInstance(fg_Format("Launching codex app-server failed: {}", _State.f_Get<NProcess::EProcessLaunchState_LaunchFailed>())));
-						break;
-					case NProcess::EProcessLaunchState_Exited:
-						fFail(DMibErrorInstance(fg_Format("codex app-server exited with {} before answering", _State.f_Get<NProcess::EProcessLaunchState_Exited>())));
-						break;
+						if (fg_JsonText(fg_JsonMember(&_Message, "type")) != "control_response")
+							return false;
+
+						return fg_JsonText(fg_JsonMember(fg_JsonMember(&_Message, "response"), "request_id")) == "usage";
 					}
-				}
-			;
-			Launch.m_Params.m_fOnOutput = [Answer](NProcess::EProcessLaunchOutputType _OutputType, CStr const &_Output)
-				{
-					if (_OutputType != NProcess::EProcessLaunchOutputType_StdOut || Answer.f_IsSet())
-						return;
-
-					NEncoding::CJsonSorted Message;
-
-					try
-					{
-						Message = NEncoding::CJsonSorted::fs_FromString(_Output);
-					}
-					catch (NException::CException const &)
-					{
-						// Not one of the protocol's JSON lines
-						return;
-					}
-
-					NEncoding::CJsonSorted const *pID = fg_JsonMember(&Message, "id");
-
-					if (!pID || !pID->f_IsInteger() || pID->f_Integer() != 1)
-						return;
-
-					NEncoding::CJsonSorted const *pRateLimits = fg_JsonMember(fg_JsonMember(&Message, "result"), "rateLimits");
-					NStorage::TCOptional<CWeeklyWindow> Window = fg_WeeklyWindow(pRateLimits);
-
-					if (!Window)
-					{
-						Answer.f_SetException(DMibErrorInstance(fg_Format("codex app-server answered without a weekly window: {}", _Output)));
-						return;
-					}
-
-					int64 Now = fg_UnixNow();
-					TCAsyncResult<CCodexCache> Result;
-
-					Result.f_SetResult
-						(
-							CCodexCache
-							{
-								.m_Percent = Window->m_Percent
-								, .m_ResetsAt = Window->m_ResetsAt
-								, .m_WindowSeconds = Window->m_WindowSeconds
-								, .m_Credits = fg_Credits(pRateLimits)
-								, .m_FetchedAt = Now
-								, .m_SnapshotAt = Now
-							}
-						)
-					;
-					Answer.f_SetResult(fg_Move(Result));
-				}
+				)
 			;
 
-			TCActor<NProcess::CProcessLaunchActor> LaunchActor = fg_ConstructActor<NProcess::CProcessLaunchActor>();
+			NEncoding::CJsonSorted const *pResponse = fg_JsonMember(&Message, "response");
 
-			auto AsyncDestroy = co_await fg_AsyncDestroy(LaunchActor);
+			if (fg_JsonText(fg_JsonMember(pResponse, "subtype")) != "success")
+				co_return DMibErrorInstance(fg_Format("claude answered get_usage with an error: {}", fg_JsonText(fg_JsonMember(pResponse, "error"))));
 
-			auto Subscription = co_await (LaunchActor(&NProcess::CProcessLaunchActor::f_Launch, Launch, fg_CurrentActor()) % "Launching codex app-server");
+			NEncoding::CJsonSorted const *pUsage = fg_JsonMember(pResponse, "response");
 
-			// The requests go through the launch's stdin pipe, which exists once the launch has
-			// reported the process as running; written earlier they are dropped
-			co_await (Started.f_Future().f_Timeout(10.0, "Not running after 10 seconds") % "Starting codex app-server");
+			if (!pUsage || !pUsage->f_IsObject())
+				co_return DMibErrorInstance(fg_Format("claude answered get_usage without the usage: {}", Message.f_ToString()));
 
-			CStr Request =
-				"{\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":"
-				"{\"name\":\"statusline\",\"title\":\"statusline\",\"version\":\"0.1.0\"}}}\n"
-				"{\"method\":\"initialized\",\"params\":null}\n"
-				"{\"id\":1,\"method\":\"account/rateLimits/read\",\"params\":null}\n"
-			;
-
-			LaunchActor(&NProcess::CProcessLaunchActor::f_SendStdIn, CStrIO(Request)).f_DiscardResult();
-
-			co_return co_await (Answer.f_Future().f_Timeout(10.0, "No answer within 10 seconds") % "Reading account/rateLimits/read from codex app-server");
+			co_return *pUsage;
 		}
 
 		// Fallback: last rate_limits snapshot in the newest session rollout. Blocking file work
@@ -494,75 +512,54 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 	TCFuture<CClaudeCache> fg_FetchClaudeUsage(CStr _SeenWeekly)
 	{
-		CStr Token = co_await (fg_ReadToken() % "Reading the OAuth token");
-
-		TCActor<NWeb::CHttpClientActor> HttpClient = fg_Construct();
-		NContainer::TCMap<CStr, CStr> Headers;
-
-		Headers["Authorization"] = "Bearer {}"_f << Token;
-		Headers["anthropic-beta"] = "oauth-2025-04-20";
-		Headers["Content-Type"] = "application/json";
-
-		NWeb::CHttpClientActor::CResult Result = co_await
-			(
-				HttpClient(&NWeb::CHttpClientActor::f_Get, CStr("https://api.anthropic.com/api/oauth/usage"), Headers).f_Timeout(5.0, "No answer within 5 seconds")
-				% "Requesting api.anthropic.com/api/oauth/usage"
-			)
-		;
-
-		if (Result.m_StatusCode < 200 || Result.m_StatusCode >= 300)
-			co_return DMibErrorInstance(fg_Format("The usage API answered {} {}: {}", Result.m_StatusCode, Result.m_StatusMessage, Result.m_Body.f_Trim()));
-
-		NEncoding::CJsonSorted Data;
+		NStorage::TCOptional<CCachedClaudeUsage> Cached;
 		{
-			auto CaptureScope = co_await (g_CaptureExceptions % "Could not parse the usage API answer");
+			auto BlockingActorCheckout = fg_BlockingActor();
 
-			Data = NEncoding::CJsonSorted::fs_FromString(Result.m_Body, "usage");
+			Cached = co_await
+				(
+					g_Dispatch(BlockingActorCheckout) / []() -> NStorage::TCOptional<CCachedClaudeUsage>
+					{
+						// A config that is missing, or that Claude Code is rewriting, leaves the usage to get_usage
+						try
+						{
+							NEncoding::CJsonSorted GlobalConfig = NEncoding::CJsonSorted::fs_FromString(NFile::CFile::fs_ReadStringFromFile(fg_ClaudeGlobalConfigPath(), true));
+
+							return fg_CachedClaudeUsage(GlobalConfig, fg_UnixNowMilliseconds(), gc_ClaudeCachedUsageMaxAgeMs);
+						}
+						catch (NException::CException const &)
+						{
+							return {};
+						}
+					}
+				)
+			;
 		}
 
 		CClaudeCache Claude;
 
-		Claude.m_FetchedAtMs = fg_UnixNowMilliseconds();
-		Claude.m_FetchedAt = Claude.m_FetchedAtMs / 1000;
-		Claude.m_SeenWeekly = _SeenWeekly;
-
-		NEncoding::CJsonSorted const *pLimits = fg_JsonMember(&Data, "limits");
-
-		// The weekly limits the answer carries: one scoped to a model, and the one covering them all
-		if (pLimits && pLimits->f_IsArray())
+		if (Cached)
 		{
-			for (NEncoding::CJsonSorted const &Entry : pLimits->f_Array())
-			{
-				NEncoding::CJsonSorted const *pKind = fg_JsonMember(&Entry, "kind");
+			Claude = fg_ClaudeFromUsage(Cached->m_Usage);
+			Claude.m_FetchedAtMs = Cached->m_FetchedAtMs;
+		}
+		else
+		{
+			NEncoding::CJsonSorted Usage = co_await (fg_ClaudeUsageFromCli() % "Asking Claude Code for the usage");
+			NEncoding::CJsonSorted const *pAvailable = fg_JsonMember(&Usage, "rate_limits_available");
+			NEncoding::CJsonSorted const *pRateLimits = fg_JsonMember(&Usage, "rate_limits");
 
-				if (!pKind || !pKind->f_IsString())
-					continue;
+			// Without plan rate limits, as with an API key, there is nothing to show, which is not a failure
+			if (pRateLimits && pRateLimits->f_IsObject())
+				Claude = fg_ClaudeFromUsage(*pRateLimits);
+			else if (!pAvailable || pAvailable->f_AsBoolean(false))
+				co_return DMibErrorInstance(fg_Format("Claude Code answered get_usage without the rate limits: {}", Usage.f_ToString()));
 
-				bool bScoped = pKind->f_String() == "weekly_scoped";
-
-				if (!bScoped && pKind->f_String() != "weekly_all")
-					continue;
-
-				CUsageLimit Limit;
-				NEncoding::CJsonSorted const *pName = fg_JsonMember(fg_JsonMember(fg_JsonMember(&Entry, "scope"), "model"), "display_name");
-
-				if (pName && pName->f_IsString())
-					Limit.m_Name = pName->f_String();
-
-				Limit.m_Percent = fg_JsonNumber(fg_JsonMember(&Entry, "percent"));
-
-				NStorage::TCOptional<int64> ResetsAt = fg_ToEpoch(fg_JsonMember(&Entry, "resets_at"));
-
-				Limit.m_ResetsAt = ResetsAt ? *ResetsAt : 0;
-
-				if (bScoped)
-					Claude.m_Scoped = Limit;
-				else
-					Claude.m_AllModels = Limit;
-			}
+			Claude.m_FetchedAtMs = fg_UnixNowMilliseconds();
 		}
 
-		Claude.m_Spend = fg_SpendLimit(Data);
+		Claude.m_FetchedAt = Claude.m_FetchedAtMs / 1000;
+		Claude.m_SeenWeekly = _SeenWeekly;
 
 		co_return Claude;
 	}

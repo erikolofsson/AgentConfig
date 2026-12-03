@@ -11,7 +11,7 @@
 
 namespace NMib::NAgentConfig::NClaudeStatusLine
 {
-	// A weekly limit from api.anthropic.com/api/oauth/usage
+	// A weekly limit from the usage Claude Code reports
 	struct CUsageLimit
 	{
 		// The model the limit is scoped to, empty for the one that covers every model
@@ -38,7 +38,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		NStorage::TCOptional<CUsageLimit> m_AllModels;
 		NStorage::TCOptional<CSpendLimit> m_Spend;
 		NStr::CStr m_SeenWeekly;
-		NStr::CStr m_LastError;  // Why the refresh of m_ClaimID failed; a claim or a refresh that succeeded clears it
+		NStr::CStr m_LastError;  // Why the last refresh that finished failed; shown until a refresh succeeds or fails again
 		NStr::CStr m_ClaimID;    // The refresh that claimed the entry last, empty once a refresh has replaced it
 		int64 m_FetchedAt = 0;
 		int64 m_FetchedAtMs = 0; // m_FetchedAt in milliseconds, so that saves of fetches in the same second keep their order
@@ -54,6 +54,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 		int64 m_ResetsAt = 0;
 		int64 m_WindowSeconds = 0;
 		NStorage::TCOptional<fp64> m_Credits; // The credit balance, none when the account has none or they are unlimited
+		NStr::CStr m_LastError;               // Why the last refresh failed; shown until a refresh succeeds or fails again
 		int64 m_FetchedAt = 0;
 		int64 m_SnapshotAt = 0;
 		int64 m_AttemptedAt = 0;
@@ -98,12 +99,14 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 	// Writes the entries a refresh fetched into the cache under its lock, keeping whatever another
 	// session wrote in the meantime for the entries this one did not fetch. The Claude entry is
-	// merged with fg_ApplyClaudeRefresh
+	// merged with fg_ApplyClaudeRefresh. A non-empty _CodexError, when _Codex is none, is recorded
+	// in the Codex entry, which keeps the usage it had
 	void fg_SaveRefreshed
 		(
 			NStorage::TCOptional<CClaudeCache> const &_Claude
 			, NStr::CStr const &_ClaudeError
 			, NStorage::TCOptional<CCodexCache> const &_Codex
+			, NStr::CStr const &_CodexError
 			, NStr::CStr const &_ClaimID
 			, int64 _ClaudeFetchOrderAtClaim
 		)

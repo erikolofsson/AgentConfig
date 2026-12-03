@@ -268,6 +268,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			Codex.m_FetchedAt = fg_JsonNumber(fg_JsonMember(pCodex, "fetchedAt")).f_ToInt();
 			Codex.m_SnapshotAt = fg_JsonNumber(fg_JsonMember(pCodex, "snapshotAt")).f_ToInt();
 			Codex.m_AttemptedAt = fg_JsonNumber(fg_JsonMember(pCodex, "attemptedAt")).f_ToInt();
+			Codex.m_LastError = fg_MemberText(pCodex, "lastError");
 
 			Return.m_Codex = Codex;
 		}
@@ -379,6 +380,9 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 			if (m_Codex->m_AttemptedAt)
 				Codex["attemptedAt"] = m_Codex->m_AttemptedAt;
+
+			if (!m_Codex->m_LastError.f_IsEmpty())
+				Codex["lastError"] = m_Codex->m_LastError;
 		}
 
 		if (!m_AutoCompactWindows.f_IsEmpty())
@@ -479,8 +483,6 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 				Cache.m_Claude->m_AttemptedAt = _Now;
 				Cache.m_Claude->m_ClaimID = _ClaimID;
 				Claim.m_ClaudeFetchOrder = fg_FetchOrder(*Cache.m_Claude);
-				// The error of an earlier claim would otherwise be taken for this one's when other usage is saved over it
-				Cache.m_Claude->m_LastError.f_Clear();
 			}
 			else if (Target == "codex")
 			{
@@ -521,6 +523,7 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 			NStorage::TCOptional<CClaudeCache> const &_Claude
 			, NStr::CStr const &_ClaudeError
 			, NStorage::TCOptional<CCodexCache> const &_Codex
+			, NStr::CStr const &_CodexError
 			, NStr::CStr const &_ClaimID
 			, int64 _ClaudeFetchOrderAtClaim
 		)
@@ -532,6 +535,8 @@ namespace NMib::NAgentConfig::NClaudeStatusLine
 
 		if (_Codex)
 			Cache.m_Codex = *_Codex;
+		else if (!_CodexError.f_IsEmpty() && Cache.m_Codex)
+			Cache.m_Codex->m_LastError = _CodexError;
 
 		fg_WriteCache(Cache);
 	}

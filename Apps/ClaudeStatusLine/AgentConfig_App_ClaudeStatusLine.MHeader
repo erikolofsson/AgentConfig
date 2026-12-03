@@ -24,7 +24,6 @@
 		%File "Source/*"
 	}
 	%Dependency "Lib_Malterlib_Concurrency"
-	%Dependency "Lib_Malterlib_Web"
 	%Dependency "Lib_Malterlib"
 }
 
@@ -48,5 +47,6 @@ Property
 		, "Source/AgentConfig_App_ClaudeStatusLine_Cache.cpp"->MakeAbsolute()
 		, "Source/AgentConfig_App_ClaudeStatusLine_Install.cpp"->MakeAbsolute()
 		, "Source/AgentConfig_App_ClaudeStatusLine_Settings.cpp"->MakeAbsolute()
+		, "Source/AgentConfig_App_ClaudeStatusLine_Usage.cpp"->MakeAbsolute()
 	]
 }
