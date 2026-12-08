@@ -66,7 +66,7 @@ Put `--` before the executable so that its arguments are not parsed as options o
   caller's environment fails the run. `PATH` is refused, since it would change which executable a bare name runs; set
   it with `/usr/bin/env PATH=...` instead.
 - On Windows a console program gets a console without a window, so a run doesn't open a terminal window that takes the
-  focus. Programs with a user interface show their windows as usual.
+  focus. Programs with a user interface show their windows, but aren't allowed to take the focus.
 - The process runs in a process group of its own. Ctrl-C, SIGHUP or SIGTERM to the caller stops that group,
   which includes the processes the executable started. When the caller disappears without a signal, such as
   after `kill -9`, the group is stopped once the helper gives up on the caller's connection, after ten minutes.

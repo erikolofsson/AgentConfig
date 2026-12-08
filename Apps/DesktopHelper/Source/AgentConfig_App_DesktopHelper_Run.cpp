@@ -131,6 +131,8 @@ namespace NMib::NAgentConfig::NDesktopHelper
 		// On Windows the helper started at login has no console, so a console program would open a window of its own that takes the focus.
 		// Its output reaches the caller through pipes, and programs with a user interface still show their windows
 		Launch.m_Params.m_bConsoleWithoutWindow = true;
+		// Runs come from agents rather than from the user at the desktop, so their windows don't take the focus from what the user is doing
+		Launch.m_Params.m_bAllowLaunchedInForeground = false;
 		// Prompts and progress output reach the caller without waiting for a newline
 		Launch.m_bWholeLineOutput = false;
 
