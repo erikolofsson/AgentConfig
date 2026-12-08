@@ -34,6 +34,18 @@ namespace NMib::NAgentConfig::NDesktopHelper
 			-> NConcurrency::TCFuture<uint32>
 		;
 
+#ifdef DPlatformFamily_Windows
+		NConcurrency::TCFuture<void> fp_StartGameAffinity();
+		void fp_UpdateGameAffinity();
+		void fp_StopGameAffinity();
+#endif
+
+#ifdef DPlatformFamily_Windows
+		NConcurrency::CActorSubscription mp_GameAffinityTimerSubscription;
+		void *mp_pGameAffinityJob = nullptr; // Holds the helper and every process it launches
+		uint64 mp_GameAffinityMask = 0;      // The logical processors whose L3 cache is the smallest
+		bool mp_bGameAffinityLimited = false;
+#endif
 		uint64 mp_iNextRun = 0; // Tags the audit entries of one run, since runs from several callers interleave in the log
 	};
 }

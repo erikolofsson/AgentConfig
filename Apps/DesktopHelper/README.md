@@ -67,6 +67,12 @@ Put `--` before the executable so that its arguments are not parsed as options o
   it with `/usr/bin/env PATH=...` instead.
 - On Windows a console program gets a console without a window, so a run doesn't open a terminal window that takes the
   focus. Programs with a user interface show their windows, but aren't allowed to take the focus.
+- On Windows processors where one CCD has stacked cache, such as a Ryzen 9950X3D, runs are limited to the cores of the
+  other CCD while a game is running, so they leave the 3D V-Cache cores to the game. A game is an executable that Game
+  Bar has recognized, as listed in `HKCU\System\GameConfigStore\Children`, which is also what the AMD 3D V-Cache driver
+  goes by. The helper puts itself and everything it launches in a job, checks every five seconds and changes the affinity
+  of the job, so runs that are already going move too. The job doesn't allow processes to break away from it, since the
+  runtime of Git's bash starts native programs outside every job that allows that.
 - The process runs in a process group of its own. Ctrl-C, SIGHUP or SIGTERM to the caller stops that group,
   which includes the processes the executable started. When the caller disappears without a signal, such as
   after `kill -9`, the group is stopped once the helper gives up on the caller's connection, after ten minutes.
@@ -116,6 +122,7 @@ Each `--run` also writes a short log of its own connection to `Log/CommandLine`.
 | `Source/AgentConfig_App_DesktopHelper.h/.cpp` | `CDesktopHelperActor`, the `CDistributedAppActor`, and the settings it shares with the `--run` check. |
 | `Source/AgentConfig_App_DesktopHelper_CommandLine.cpp` | `--run`, which runs in the helper and fails at once when the helper is not listening, and `--daemon-run-debug` as the default command. |
 | `Source/AgentConfig_App_DesktopHelper_Run.cpp` | The process launch in the helper, with stdin, stdout, stderr and cancellation forwarded, and the audit log entries. |
+| `Source/AgentConfig_App_DesktopHelper_GameAffinity.cpp` | On Windows, the job that keeps runs off the 3D V-Cache cores while a game is running. |
 
 The helper keeps its socket and trust databases in `~/.AgentConfig/DesktopHelper`. Commands come in over the
 authenticated unix socket there, with the command line connection ticket the helper writes for its own user.

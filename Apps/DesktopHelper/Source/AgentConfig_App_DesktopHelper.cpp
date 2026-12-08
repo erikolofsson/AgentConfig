@@ -58,11 +58,19 @@ namespace NMib::NAgentConfig::NDesktopHelper
 
 	NConcurrency::TCFuture<void> CDesktopHelperActor::fp_StartApp(NEncoding::CEJsonSorted const _Params)
 	{
+#ifdef DPlatformFamily_Windows
+		co_await fp_StartGameAffinity();
+#endif
+
 		co_return {};
 	}
 
 	NConcurrency::TCFuture<void> CDesktopHelperActor::fp_StopApp()
 	{
+#ifdef DPlatformFamily_Windows
+		fp_StopGameAffinity();
+#endif
+
 		co_return {};
 	}
 }
